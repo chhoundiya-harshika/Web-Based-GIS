@@ -1,7 +1,11 @@
 
 import os
 import json
+import time
 
+from urllib.parse import urlencode
+from urllib.request import Request as URLRequest, urlopen
+from urllib.error import HTTPError, URLError
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 import psycopg
@@ -313,4 +317,290 @@ def delete_uploaded_features():
         raise HTTPException(
             status_code=500,
             detail="Could not remove uploaded layer"
+        ) from exc
+@app.post("/api/analysis/buffer")
+async def buffer_analysis(request: Request):
+    try:
+        payload = await request.json()
+
+        geometry = payload.get("geometry")
+        distance = float(payload.get("distance_m", 0))
+
+        allowed_types = [
+            "Point",
+            "MultiPoint",
+            "LineString",
+            "MultiLineString",
+            "Polygon",
+            "MultiPolygon"
+        ]
+
+        if not isinstance(geometry, dict):
+            raise HTTPException(
+                status_code=400,
+                detail="A valid GeoJSON geometry is required."
+            )
+
+        if geometry.get("type") not in allowed_types:
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported geometry type."
+            )
+
+        if not 0 < distance <= 100000:
+            raise HTTPException(
+                status_code=400,
+                detail="Distance must be between 0 and 100000 metres."
+            )
+
+        geometry_json = json.dumps(geometry)
+
+        sql = """
+            SELECT ST_AsGeoJSON(
+                ST_Buffer(
+                    ST_SetSRID(
+                        ST_GeomFromGeoJSON(%s), 4326
+                    )::geography,
+                    %s
+                )::geometry
+            )::json AS geometry
+        """
+
+        with get_connection() as conn:
+            result = conn.execute(
+                sql,
+                (geometry_json, distance)
+            ).fetchone()
+
+        if not result or not result["geometry"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Buffer could not be generated."
+            )
+
+        return {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": result["geometry"],
+                    "properties": {
+                        "analysis": "Buffer",
+                        "distance_m": distance
+                    }
+                }
+            ]
+        }
+
+    except HTTPException:
+        raise
+
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid input: {exc}"
+        ) from exc
+
+    except Exception as exc:
+        print("Buffer analysis error:", str(exc))
+        raise HTTPException(
+            status_code=500,
+            detail="Buffer analysis failed."
+        ) from exc
+
+# Calculate the distance between two geographic points.
+@app.post("/api/analysis/distance")
+async def distance_analysis(request: Request):
+    try:
+        payload = await request.json()
+
+        point_a = payload.get("point_a")
+        point_b = payload.get("point_b")
+
+        if not isinstance(point_a, dict) or not isinstance(point_b, dict):
+            raise HTTPException(
+                status_code=400,
+                detail="Both Point A and Point B are required."
+            )
+
+        lon_a = float(point_a.get("longitude"))
+        lat_a = float(point_a.get("latitude"))
+
+        lon_b = float(point_b.get("longitude"))
+        lat_b = float(point_b.get("latitude"))
+
+        # Validate geographic coordinate ranges.
+        if not (
+            -180 <= lon_a <= 180
+            and -180 <= lon_b <= 180
+            and -90 <= lat_a <= 90
+            and -90 <= lat_b <= 90
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid longitude or latitude values."
+            )
+
+        # PostGIS calculates the distance in metres.
+        sql = """
+            WITH points AS (
+                SELECT
+                    ST_SetSRID(
+                        ST_MakePoint(%s, %s), 4326
+                    ) AS point_a,
+                    ST_SetSRID(
+                        ST_MakePoint(%s, %s), 4326
+                    ) AS point_b
+            )
+            SELECT
+                ST_Distance(
+                    point_a::geography,
+                    point_b::geography
+                ) AS distance_m,
+                ST_AsGeoJSON(
+                    ST_MakeLine(point_a, point_b)
+                )::json AS geometry
+            FROM points
+        """
+
+        with get_connection() as conn:
+            result = conn.execute(
+                sql,
+                (lon_a, lat_a, lon_b, lat_b)
+            ).fetchone()
+
+        distance_m = round(float(result["distance_m"]), 2)
+
+        return {
+            "status": "success",
+            "distance_m": distance_m,
+            "distance_km": round(distance_m / 1000, 3),
+            "geojson": {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": result["geometry"],
+                        "properties": {
+                            "analysis": "Distance Calculation",
+                            "distance_m": distance_m,
+                            "distance_km": round(distance_m / 1000, 3)
+                        }
+                    }
+                ]
+            }
+        }
+
+    except HTTPException:
+        raise
+
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid input: {exc}"
+        ) from exc
+
+    except Exception as exc:
+        print("Distance analysis error:", str(exc))
+        raise HTTPException(
+            status_code=500,
+            detail="Distance calculation failed."
+        ) from exc
+
+# Cache previous place searches to avoid repeated requests.
+geocode_cache = {}
+
+# Track the last request time for Nominatim rate limiting.
+last_geocode_request = 0
+
+
+@app.get("/api/geocode")
+def search_place(q: str = Query(..., min_length=3, max_length=200)):
+
+    global last_geocode_request
+
+    search_text = q.strip()
+
+    if len(search_text) < 3:
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter at least 3 characters."
+        )
+
+    # Return cached results if this place was searched before.
+    cache_key = search_text.lower()
+
+    if cache_key in geocode_cache:
+        return {
+            "status": "success",
+            "results": geocode_cache[cache_key]
+        }
+
+    try:
+        # Public Nominatim service allows a maximum of
+        # one request per second.
+        elapsed = time.time() - last_geocode_request
+
+        if elapsed < 1:
+            time.sleep(1 - elapsed)
+
+        url = (
+            "https://nominatim.openstreetmap.org/search?"
+            + urlencode({
+                "q": search_text,
+                "format": "jsonv2",
+                "limit": 5,
+                "addressdetails": 1
+            })
+        )
+
+        request = URLRequest(
+            url,
+            headers={
+                "User-Agent": "WebBasedGIS/1.0 (educational GIS project)"
+            }
+        )
+
+        last_geocode_request = time.time()
+
+        with urlopen(request, timeout=15) as response:
+            data = json.loads(response.read().decode("utf-8"))
+
+        results = []
+
+        for place in data:
+            results.append({
+                "name": place.get("display_name"),
+                "latitude": float(place["lat"]),
+                "longitude": float(place["lon"]),
+                "type": place.get("type", "place")
+            })
+
+        # Store results for future searches.
+        geocode_cache[cache_key] = results
+
+        return {
+            "status": "success",
+            "results": results
+        }
+
+    except HTTPError as exc:
+        print("Geocoding HTTP error:", str(exc))
+        raise HTTPException(
+            status_code=503,
+            detail="Place search service is temporarily unavailable."
+        ) from exc
+
+    except (URLError, TimeoutError) as exc:
+        print("Geocoding connection error:", str(exc))
+        raise HTTPException(
+            status_code=503,
+            detail="Could not connect to the place search service."
+        ) from exc
+
+    except Exception as exc:
+        print("Geocoding error:", str(exc))
+        raise HTTPException(
+            status_code=500,
+            detail="Place search failed."
         ) from exc

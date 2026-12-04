@@ -136,3 +136,156 @@ button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* Spatial Analysis - Buffer */
+
+.buffer-section {
+  margin-top: 24px;
+}
+
+.buffer-section h3 {
+  margin-bottom: 12px;
+}
+
+.buffer-card {
+  padding: 14px;
+  border: 1px solid #dbe3ee;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.buffer-card h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.buffer-card p {
+  font-size: 12px;
+  color: #667085;
+  margin-bottom: 12px;
+}
+
+.buffer-card label {
+  display: block;
+  margin: 10px 0 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.buffer-card input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px;
+  border: 1px solid #d0d5dd;
+  border-radius: 6px;
+}
+
+.buffer-card button {
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px;
+  border: none;
+  border-radius: 7px;
+  background: #155eef;
+  color: white;
+  cursor: pointer;
+}
+
+.buffer-card button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.buffer-card button.clear-buffer {
+  background: #667085;
+}
+
+.buffer-card .buffer-success {
+  color: #15803d;
+  font-weight: 600;
+  margin-top: 12px;
+}
+/* Distance Calculation */
+
+.distance-section {
+  margin-top: 24px;
+}
+
+.distance-section h3 {
+  margin-bottom: 12px;
+}
+
+.distance-card {
+  padding: 14px;
+  border: 1px solid #dbe3ee;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.distance-card h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.distance-card p {
+  font-size: 12px;
+  color: #667085;
+}
+
+.distance-card strong {
+  display: block;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.distance-card label {
+  display: block;
+  margin: 10px 0 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.distance-card input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px;
+  border: 1px solid #d0d5dd;
+  border-radius: 6px;
+}
+
+.distance-card button {
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px;
+  border: none;
+  border-radius: 7px;
+  background: #155eef;
+  color: white;
+  cursor: pointer;
+}
+
+.distance-card button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.distance-card button.clear-distance {
+  background: #667085;
+}
+
+.point-divider {
+  border-top: 1px solid #dbe3ee;
+  margin: 16px 0;
+}
+
+.distance-result {
+  margin-top: 15px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #eff6ff;
+}
+
+.distance-result p {
+  color: #155eef;
+  font-weight: 700;
+  margin: 8px 0 0;
+}

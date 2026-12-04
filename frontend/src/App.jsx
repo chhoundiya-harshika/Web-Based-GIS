@@ -40,6 +40,24 @@ export default function App() {
 
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // Buffer Analysis states
+const [longitude, setLongitude] = useState("73.8567");
+const [latitude, setLatitude] = useState("18.5204");
+const [distance, setDistance] = useState("500");
+
+const [bufferData, setBufferData] = useState(null);
+const [generatingBuffer, setGeneratingBuffer] = useState(false);
+
+// Distance Calculation states
+const [pointALon, setPointALon] = useState("73.8567");
+const [pointALat, setPointALat] = useState("18.5204");
+
+const [pointBLon, setPointBLon] = useState("73.8790");
+const [pointBLat, setPointBLat] = useState("18.5074");
+
+const [distanceData, setDistanceData] = useState(null);
+const [distanceResult, setDistanceResult] = useState(null);
+const [calculatingDistance, setCalculatingDistance] = useState(false);
 
   async function loadLayers() {
     try {
@@ -198,6 +216,160 @@ export default function App() {
       setDeleting(false);
     }
   }
+  async function generateBuffer() {
+  const lon = Number(longitude);
+  const lat = Number(latitude);
+  const distanceValue = Number(distance);
+
+  if (
+    !Number.isFinite(lon) ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(distanceValue) ||
+    lon < -180 ||
+    lon > 180 ||
+    lat < -90 ||
+    lat > 90 ||
+    distanceValue <= 0 ||
+    distanceValue > 100000
+  ) {
+    alert("Enter valid coordinates and a distance between 1 and 100000 metres.");
+    return;
+  }
+
+  try {
+    setGeneratingBuffer(true);
+    setStatus("Generating buffer...");
+
+    const response = await fetch(
+      `${API}/api/analysis/buffer`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          geometry: {
+            type: "Point",
+            coordinates: [lon, lat]
+          },
+          distance_m: distanceValue
+        })
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        result.detail || "Buffer generation failed."
+      );
+    }
+
+    if (
+      result.type !== "FeatureCollection" ||
+      !result.features?.length ||
+      result.features[0].geometry?.type !== "Polygon"
+    ) {
+      throw new Error("The API did not return a valid buffer polygon.");
+    }
+
+    setBufferData(result);
+    setStatus(`Successfully generated ${distanceValue} metre buffer.`);
+
+  } catch (error) {
+    console.error("Buffer analysis error:", error);
+    setStatus(error.message);
+    alert("Buffer Analysis Error: " + error.message);
+
+  } finally {
+    setGeneratingBuffer(false);
+  }
+}
+
+function clearBuffer() {
+  setBufferData(null);
+  setStatus("Buffer analysis cleared.");
+}
+async function calculateDistance() {
+  const lonA = Number(pointALon);
+  const latA = Number(pointALat);
+  const lonB = Number(pointBLon);
+  const latB = Number(pointBLat);
+
+  if (
+    ![lonA, latA, lonB, latB].every(Number.isFinite) ||
+    lonA < -180 || lonA > 180 ||
+    lonB < -180 || lonB > 180 ||
+    latA < -90 || latA > 90 ||
+    latB < -90 || latB > 90
+  ) {
+    alert("Please enter valid coordinates.");
+    return;
+  }
+
+  try {
+    setCalculatingDistance(true);
+    setStatus("Calculating distance...");
+
+    const response = await fetch(
+      `${API}/api/analysis/distance`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          point_a: {
+            longitude: lonA,
+            latitude: latA
+          },
+          point_b: {
+            longitude: lonB,
+            latitude: latB
+          }
+        })
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        result.detail || "Distance calculation failed."
+      );
+    }
+
+    if (
+      !result.geojson?.features?.length ||
+      result.geojson.features[0].geometry?.type !== "LineString"
+    ) {
+      throw new Error("Invalid distance result received.");
+    }
+
+    setDistanceData(result.geojson);
+
+    setDistanceResult({
+      metres: result.distance_m,
+      kilometres: result.distance_km
+    });
+
+    setStatus("Distance calculated successfully.");
+
+  } catch (error) {
+    console.error("Distance calculation error:", error);
+    setStatus(error.message);
+    alert("Distance Error: " + error.message);
+
+  } finally {
+    setCalculatingDistance(false);
+  }
+}
+
+function clearDistance() {
+  setDistanceData(null);
+  setDistanceResult(null);
+  setStatus("Distance calculation cleared.");
+}
 
   useEffect(() => {
     refreshData();
@@ -295,6 +467,154 @@ export default function App() {
               </label>
 
             </div>
+            <div className="buffer-section">
+  <h3>Spatial Analysis</h3>
+
+  <div className="buffer-card">
+    <h4>Buffer Analysis</h4>
+
+    <p>
+      Generate a buffer zone around a geographic point.
+    </p>
+
+    <label>Longitude</label>
+    <input
+      type="number"
+      step="any"
+      value={longitude}
+      onChange={(event) =>
+        setLongitude(event.target.value)
+      }
+      disabled={generatingBuffer}
+    />
+
+    <label>Latitude</label>
+    <input
+      type="number"
+      step="any"
+      value={latitude}
+      onChange={(event) =>
+        setLatitude(event.target.value)
+      }
+      disabled={generatingBuffer}
+    />
+
+    <label>Buffer Distance (metres)</label>
+    <input
+      type="number"
+      min="1"
+      max="100000"
+      value={distance}
+      onChange={(event) =>
+        setDistance(event.target.value)
+      }
+      disabled={generatingBuffer}
+    />
+
+    <button
+      onClick={generateBuffer}
+      disabled={generatingBuffer || uploading || deleting}
+    >
+      {generatingBuffer ? "Generating..." : "Generate Buffer"}
+    </button>
+
+    <button
+      className="clear-buffer"
+      onClick={clearBuffer}
+      disabled={!bufferData || generatingBuffer}
+    >
+      Clear Buffer
+    </button>
+
+    {bufferData && (
+      <p className="buffer-success">
+        Buffer generated successfully: {distance} metres.
+      </p>
+    )}
+  </div>
+</div>
+<div className="distance-section">
+  <h3>Distance Calculation</h3>
+
+  <div className="distance-card">
+
+    <h4>Calculate Distance Between Two Points</h4>
+
+    <p>Enter coordinates for both geographic locations.</p>
+
+    <strong>Point A</strong>
+
+    <label>Longitude A</label>
+    <input
+      type="number"
+      step="any"
+      value={pointALon}
+      onChange={(event) => setPointALon(event.target.value)}
+      disabled={calculatingDistance}
+    />
+
+    <label>Latitude A</label>
+    <input
+      type="number"
+      step="any"
+      value={pointALat}
+      onChange={(event) => setPointALat(event.target.value)}
+      disabled={calculatingDistance}
+    />
+
+    <div className="point-divider"></div>
+
+    <strong>Point B</strong>
+
+    <label>Longitude B</label>
+    <input
+      type="number"
+      step="any"
+      value={pointBLon}
+      onChange={(event) => setPointBLon(event.target.value)}
+      disabled={calculatingDistance}
+    />
+
+    <label>Latitude B</label>
+    <input
+      type="number"
+      step="any"
+      value={pointBLat}
+      onChange={(event) => setPointBLat(event.target.value)}
+      disabled={calculatingDistance}
+    />
+
+    <button
+      onClick={calculateDistance}
+      disabled={calculatingDistance || uploading || deleting}
+    >
+      {calculatingDistance ? "Calculating..." : "Calculate Distance"}
+    </button>
+
+    <button
+      className="clear-distance"
+      onClick={clearDistance}
+      disabled={!distanceData || calculatingDistance}
+    >
+      Clear Distance
+    </button>
+
+    {distanceResult && (
+      <div className="distance-result">
+        <strong>Calculation Result</strong>
+
+        <p>
+          {distanceResult.metres} metres
+        </p>
+
+        <p>
+          {distanceResult.kilometres} kilometres
+        </p>
+      </div>
+    )}
+
+  </div>
+</div>
 
             <div className="layer-card">
 
@@ -394,6 +714,7 @@ export default function App() {
                     fillOpacity: 0.9,
                     weight: 2
                   })
+
                 }
                 onEachFeature={(feature, layer) => {
                   const properties =
@@ -425,7 +746,39 @@ export default function App() {
                 }}
               />
             )}
-
+          {bufferData && (
+  <GeoJSON
+    key={JSON.stringify(bufferData)}
+    data={bufferData}
+    style={{
+      color: "#ea580c",
+      weight: 3,
+      fillColor: "#fb923c",
+      fillOpacity: 0.35
+    }}
+    onEachFeature={(feature, layer) => {
+      layer.bindPopup(
+        `Buffer Analysis: ${feature.properties.distance_m} metres`
+      );
+    }}
+  />
+)}
+{distanceData && (
+  <GeoJSON
+    key={JSON.stringify(distanceData)}
+    data={distanceData}
+    style={{
+      color: "#dc2626",
+      weight: 5,
+      opacity: 0.9
+    }}
+    onEachFeature={(feature, layer) => {
+      layer.bindPopup(
+        `Distance: ${feature.properties.distance_m} metres`
+      );
+    }}
+  />
+)}
           </MapContainer>
 
         </section>

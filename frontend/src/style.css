@@ -593,3 +593,36 @@ footer {
   font-size: 11px !important;
   overflow-wrap: anywhere;
 }
+/* Improve Place Search Results */
+
+.search-results {
+  display: block;
+  max-height: 220px;
+  overflow-y: auto;
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px solid #155eef;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.place-search .place-result {
+  display: flex;
+  width: 100%;
+  cursor: pointer;
+  padding: 12px;
+  margin-bottom: 6px;
+  background: #f8fafc;
+  color: #172033;
+  text-align: left;
+}
+
+.place-search .place-result:hover {
+  background: #eff6ff;
+  border-color: #155eef;
+}
+
+.distance-card input:disabled {
+  background: #e4e7ec;
+  cursor: not-allowed;
+}

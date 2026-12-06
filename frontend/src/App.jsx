@@ -398,40 +398,47 @@ const [distanceVersion, setDistanceVersion] = useState(0);
   }
 
   // Select a search result and fill the corresponding coordinates
-  function selectPlace(place, point) {
-  if (
-    !Number.isFinite(Number(place.latitude)) ||
-    !Number.isFinite(Number(place.longitude))
-  ) {
-    alert("This place has invalid coordinates.");
+ function selectPlace(place, point) {
+  console.log("Selected place:", place);
+  console.log("Selected point:", point);
+
+  const lat = Number(place.latitude);
+  const lon = Number(place.longitude);
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    alert("Invalid coordinates received.");
     return;
   }
 
   if (point === "A") {
-    setPointALat(String(place.latitude));
-    setPointALon(String(place.longitude));
+    setPointALat(String(lat));
+    setPointALon(String(lon));
     setPlaceAName(place.name);
     setResultsA([]);
   } else {
-    setPointBLat(String(place.latitude));
-    setPointBLon(String(place.longitude));
+    setPointBLat(String(lat));
+    setPointBLon(String(lon));
     setPlaceBName(place.name);
     setResultsB([]);
   }
 
   setSelectedPlace({
     name: place.name,
-    latitude: Number(place.latitude),
-    longitude: Number(place.longitude)
+    latitude: lat,
+    longitude: lon
   });
 
-  // Remove the previous distance calculation.
   setDistanceData(null);
   setDistanceResult(null);
   setDistanceVersion((version) => version + 1);
 
   setStatus(`Selected ${place.name}`);
+
+  alert(
+    `Place selected successfully!\nLatitude: ${lat}\nLongitude: ${lon}`
+  );
 }
+
 
   // Distance Calculation
   async function calculateDistance() {

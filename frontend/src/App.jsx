@@ -31,6 +31,7 @@ function MapController({ selectedPlace }) {
   return null;
 }
 
+// Detect map movement and load features for the visible area.
 function MapEvents({ onBoundsChange }) {
   useMapEvents({
     moveend(event) {
@@ -76,10 +77,10 @@ export default function App() {
   const [pointBLon, setPointBLon] = useState("73.8790");
   const [pointBLat, setPointBLat] = useState("18.5074");
 
-const [distanceData, setDistanceData] = useState(null);
-const [distanceResult, setDistanceResult] = useState(null);
-const [calculatingDistance, setCalculatingDistance] = useState(false);
-const [distanceVersion, setDistanceVersion] = useState(0);
+  const [distanceData, setDistanceData] = useState(null);
+  const [distanceResult, setDistanceResult] = useState(null);
+  const [calculatingDistance, setCalculatingDistance] = useState(false);
+  const [distanceVersion, setDistanceVersion] = useState(0);
 
   // Place Search states
   const [searchA, setSearchA] = useState("");
@@ -94,9 +95,10 @@ const [distanceVersion, setDistanceVersion] = useState(0);
   const [placeAName, setPlaceAName] = useState("");
   const [placeBName, setPlaceBName] = useState("");
 
+  // The most recently selected place controls map movement.
   const [selectedPlace, setSelectedPlace] = useState(null);
 
-  // Load layer information
+  // Load layer information.
   async function loadLayers() {
     try {
       const response = await fetch(`${API}/api/layers`);
@@ -113,7 +115,7 @@ const [distanceVersion, setDistanceVersion] = useState(0);
     }
   }
 
-  // Load geographic features
+  // Load geographic features.
   async function loadFeatures(
     bbox = "73.75,18.40,74.00,18.65"
   ) {
@@ -136,6 +138,7 @@ const [distanceVersion, setDistanceVersion] = useState(0);
     }
   }
 
+  // Refresh map and layer information.
   async function refreshData() {
     setStatus("Refreshing map data...");
 
@@ -145,7 +148,7 @@ const [distanceVersion, setDistanceVersion] = useState(0);
     ]);
   }
 
-  // Upload GeoJSON
+  // Upload GeoJSON.
   async function handleUpload(event) {
     const file = event.target.files[0];
 
@@ -202,7 +205,7 @@ const [distanceVersion, setDistanceVersion] = useState(0);
     }
   }
 
-  // Remove uploaded GeoJSON
+  // Remove uploaded GeoJSON.
   async function removeUploadedLayer() {
     const uploadedLayer = layers.find(
       (layer) => layer.id === "uploaded-features"
@@ -253,7 +256,7 @@ const [distanceVersion, setDistanceVersion] = useState(0);
     }
   }
 
-  // Buffer Analysis
+  // Buffer Analysis.
   async function generateBuffer() {
     const lon = Number(longitude);
     const lat = Number(latitude);
@@ -316,6 +319,7 @@ const [distanceVersion, setDistanceVersion] = useState(0);
       }
 
       setBufferData(result);
+
       setStatus(
         `Successfully generated ${distanceValue} metre buffer.`
       );
@@ -330,12 +334,13 @@ const [distanceVersion, setDistanceVersion] = useState(0);
     }
   }
 
+  // Clear buffer.
   function clearBuffer() {
     setBufferData(null);
     setStatus("Buffer analysis cleared.");
   }
 
-  // Search for a place using the backend geocoding endpoint
+  // Search for a place using the backend geocoding endpoint.
   async function searchPlace(placeQuery, point) {
     if (placeQuery.trim().length < 3) {
       alert("Please enter at least 3 characters to search.");
@@ -397,29 +402,51 @@ const [distanceVersion, setDistanceVersion] = useState(0);
     }
   }
 
-  // Select a search result and fill the corresponding coordinates
- function selectPlace(place, point) {
-  console.log("Selected place:", place);
-  console.log("Selected point:", point);
-
+  // Select a search result and update the correct point.
+  
+// Select a search result and update the correct point.
+function selectPlace(place, point) {
   const lat = Number(place.latitude);
   const lon = Number(place.longitude);
 
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    alert("Invalid coordinates received.");
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon) ||
+    lat < -90 ||
+    lat > 90 ||
+    lon < -180 ||
+    lon > 180
+  ) {
+    alert("Invalid coordinates received from place search.");
     return;
   }
+
+  let updatedCoordinates = {};
 
   if (point === "A") {
     setPointALat(String(lat));
     setPointALon(String(lon));
     setPlaceAName(place.name);
     setResultsA([]);
-  } else {
+
+    updatedCoordinates = {
+      pointALat: String(lat),
+      pointALon: String(lon)
+    };
+
+  } else if (point === "B") {
     setPointBLat(String(lat));
     setPointBLon(String(lon));
     setPlaceBName(place.name);
     setResultsB([]);
+
+    updatedCoordinates = {
+      pointBLat: String(lat),
+      pointBLon: String(lon)
+    };
+
+  } else {
+    return;
   }
 
   setSelectedPlace({
@@ -428,108 +455,125 @@ const [distanceVersion, setDistanceVersion] = useState(0);
     longitude: lon
   });
 
+  // Remove the previous distance line and result.
   setDistanceData(null);
   setDistanceResult(null);
-  setDistanceVersion((version) => version + 1);
 
   setStatus(`Selected ${place.name}`);
 
-  alert(
-    `Place selected successfully!\nLatitude: ${lat}\nLongitude: ${lon}`
-  );
+  // Calculate using the newly selected coordinates.
+  calculateDistance(updatedCoordinates);
+
+  console.log("Selected place:", place.name);
+  console.log("New coordinates:", lat, lon);
 }
 
 
-  // Distance Calculation
-  async function calculateDistance() {
-    const lonA = Number(pointALon);
-    const latA = Number(pointALat);
-    const lonB = Number(pointBLon);
-    const latB = Number(pointBLat);
+  // Distance Calculation.
+ 
+// Distance Calculation.
+async function calculateDistance(updatedCoordinates = {}) {
 
-    if (
-      ![lonA, latA, lonB, latB].every(Number.isFinite) ||
-      lonA < -180 || lonA > 180 ||
-      lonB < -180 || lonB > 180 ||
-      latA < -90 || latA > 90 ||
-      latB < -90 || latB > 90
-    ) {
-      alert("Please enter valid coordinates.");
-      return;
-    }
+  // Use new coordinates when supplied; otherwise use current state.
+  const lonA = Number(updatedCoordinates.pointALon ?? pointALon);
+  const latA = Number(updatedCoordinates.pointALat ?? pointALat);
+  const lonB = Number(updatedCoordinates.pointBLon ?? pointBLon);
+  const latB = Number(updatedCoordinates.pointBLat ?? pointBLat);
 
-    try {
-      setCalculatingDistance(true);
-      setStatus("Calculating distance...");
-
-      const response = await fetch(
-        `${API}/api/analysis/distance`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            point_a: {
-              longitude: lonA,
-              latitude: latA
-            },
-            point_b: {
-              longitude: lonB,
-              latitude: latB
-            }
-          })
-        }
-      );
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          result.detail || "Distance calculation failed."
-        );
-      }
-
-      if (
-        !result.geojson?.features?.length ||
-        result.geojson.features[0].geometry?.type !== "LineString"
-      ) {
-        throw new Error("Invalid distance result received.");
-      }
-
-     // Remove the previous distance line first.
-// Display the latest distance line.
-setDistanceData(result.geojson);
-
-setDistanceVersion((version) => version + 1);
-
-setDistanceResult({
-  metres: result.distance_m,
-  kilometres: result.distance_km
-});
-
-      setStatus("Distance calculated successfully.");
-
-    } catch (error) {
-      console.error("Distance calculation error:", error);
-      setStatus(error.message);
-      alert("Distance Error: " + error.message);
-
-    } finally {
-      setCalculatingDistance(false);
-    }
+  if (
+    ![lonA, latA, lonB, latB].every(Number.isFinite) ||
+    lonA < -180 || lonA > 180 ||
+    lonB < -180 || lonB > 180 ||
+    latA < -90 || latA > 90 ||
+    latB < -90 || latB > 90
+  ) {
+    setStatus("Please enter valid coordinates.");
+    return;
   }
 
+  if (lonA === lonB && latA === latB) {
+    setDistanceData(null);
+    setDistanceResult(null);
+    setStatus("Please select two different places.");
+    return;
+  }
+
+  try {
+    setCalculatingDistance(true);
+    setDistanceData(null);
+    setDistanceResult(null);
+    setStatus("Calculating new distance...");
+
+    const response = await fetch(
+      `${API}/api/analysis/distance`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          point_a: {
+            longitude: lonA,
+            latitude: latA
+          },
+          point_b: {
+            longitude: lonB,
+            latitude: latB
+          }
+        })
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        result.detail || "Distance calculation failed."
+      );
+    }
+
+    if (
+      !result.geojson?.features?.length ||
+      result.geojson.features[0].geometry?.type !== "LineString"
+    ) {
+      throw new Error("Invalid distance result received.");
+    }
+
+    // Display the newly calculated line.
+    setDistanceData(result.geojson);
+
+    setDistanceResult({
+      metres: Number(result.distance_m).toFixed(2),
+      kilometres: Number(result.distance_km).toFixed(2)
+    });
+
+    setStatus("Distance calculated successfully.");
+
+  } catch (error) {
+    console.error("Distance calculation error:", error);
+    setStatus(error.message);
+
+  } finally {
+    setCalculatingDistance(false);
+  }
+}
+git add .
+
+
+  // Clear distance line and result.
   function clearDistance() {
     setDistanceData(null);
     setDistanceResult(null);
+    setDistanceVersion((version) => version + 1);
     setStatus("Distance calculation cleared.");
   }
 
+  // Load initial map data.
   useEffect(() => {
     refreshData();
   }, []);
 
+  // Filter visible map features according to layer settings.
   const visibleFeatures = data
     ? {
         ...data,
@@ -551,6 +595,16 @@ setDistanceResult({
   const uploadedLayer = layers.find(
     (layer) => layer.id === "uploaded-features"
   );
+
+  const validPointA =
+    placeAName &&
+    Number.isFinite(Number(pointALat)) &&
+    Number.isFinite(Number(pointALon));
+
+  const validPointB =
+    placeBName &&
+    Number.isFinite(Number(pointBLat)) &&
+    Number.isFinite(Number(pointBLon));
 
   return (
     <main className="app">
@@ -579,6 +633,7 @@ setDistanceResult({
             your GIS datasets.
           </p>
 
+          {/* GeoJSON Upload */}
           <div className="upload-section">
             <h3>Upload GeoJSON</h3>
 
@@ -716,6 +771,7 @@ setDistanceResult({
                   />
 
                   <button
+                    type="button"
                     onClick={() => searchPlace(searchA, "A")}
                     disabled={searchingA || calculatingDistance}
                   >
@@ -730,7 +786,7 @@ setDistanceResult({
                         <button
                           type="button"
                           className="place-result"
-                          key={`${place.name}-${index}`}
+                          key={`${place.name}-${place.latitude}-${place.longitude}-${index}`}
                           onClick={() => selectPlace(place, "A")}
                         >
                           <span>{place.name}</span>
@@ -784,6 +840,7 @@ setDistanceResult({
                   />
 
                   <button
+                    type="button"
                     onClick={() => searchPlace(searchB, "B")}
                     disabled={searchingB || calculatingDistance}
                   >
@@ -798,7 +855,7 @@ setDistanceResult({
                         <button
                           type="button"
                           className="place-result"
-                          key={`${place.name}-${index}`}
+                          key={`${place.name}-${place.latitude}-${place.longitude}-${index}`}
                           onClick={() => selectPlace(place, "B")}
                         >
                           <span>{place.name}</span>
@@ -837,6 +894,7 @@ setDistanceResult({
                 />
 
                 <button
+                  type="button"
                   onClick={calculateDistance}
                   disabled={calculatingDistance || uploading || deleting}
                 >
@@ -846,6 +904,7 @@ setDistanceResult({
                 </button>
 
                 <button
+                  type="button"
                   className="clear-distance"
                   onClick={clearDistance}
                   disabled={!distanceData || calculatingDistance}
@@ -946,20 +1005,42 @@ setDistanceResult({
 
             <MapController selectedPlace={selectedPlace} />
 
-            {/* Selected place marker */}
-            {selectedPlace && (
+            {/* Point A marker */}
+            {validPointA && (
               <Marker
                 position={[
-                  selectedPlace.latitude,
-                  selectedPlace.longitude
+                  Number(pointALat),
+                  Number(pointALon)
                 ]}
               >
                 <Popup>
-                  <strong>{selectedPlace.name}</strong>
+                  <strong>Point A</strong>
                   <br />
-                  Latitude: {selectedPlace.latitude}
+                  {placeAName}
                   <br />
-                  Longitude: {selectedPlace.longitude}
+                  Latitude: {pointALat}
+                  <br />
+                  Longitude: {pointALon}
+                </Popup>
+              </Marker>
+            )}
+
+            {/* Point B marker */}
+            {validPointB && (
+              <Marker
+                position={[
+                  Number(pointBLat),
+                  Number(pointBLon)
+                ]}
+              >
+                <Popup>
+                  <strong>Point B</strong>
+                  <br />
+                  {placeBName}
+                  <br />
+                  Latitude: {pointBLat}
+                  <br />
+                  Longitude: {pointBLon}
                 </Popup>
               </Marker>
             )}
@@ -1036,7 +1117,7 @@ setDistanceResult({
             {/* Distance line */}
             {distanceData && (
               <GeoJSON
-                key={distanceVersion}git
+                key={distanceVersion}
                 data={distanceData}
                 style={{
                   color: "#dc2626",

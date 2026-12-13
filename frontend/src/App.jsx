@@ -1,16 +1,19 @@
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 
 import {
   MapContainer,
   TileLayer,
   GeoJSON,
+  Polygon,
   Marker,
   Popup,
   useMap,
   useMapEvents
 } from "react-leaflet";
+
+console.log("LATEST APP.JSX IS LOADED");
 
 const API = "http://localhost:8000";
 
@@ -47,6 +50,43 @@ function MapEvents({ onBoundsChange }) {
       onBoundsChange(bbox);
     }
   });
+
+  return null;
+}
+
+// Collect vertices when the user is drawing an area polygon.
+function AreaDrawHandler({ drawing, onAddPoint }) {
+  const map = useMap();
+
+  useMapEvents({
+    click(event) {
+      if (!drawing) return;
+      onAddPoint([event.latlng.lat, event.latlng.lng]);
+    }
+  });
+
+  // Give immediate visual feedback and prevent a double-click from zooming
+  // while the user is placing polygon vertices.
+  useEffect(() => {
+    const container = map.getContainer();
+    const previousCursor = container.style.cursor;
+    const doubleClickWasEnabled = map.doubleClickZoom.enabled();
+
+    container.style.cursor = drawing ? "crosshair" : previousCursor;
+
+    if (drawing) {
+      map.doubleClickZoom.disable();
+    } else if (doubleClickWasEnabled) {
+      map.doubleClickZoom.enable();
+    }
+
+    return () => {
+      container.style.cursor = previousCursor;
+      if (doubleClickWasEnabled) {
+        map.doubleClickZoom.enable();
+      }
+    };
+  }, [drawing, map]);
 
   return null;
 }
@@ -104,6 +144,20 @@ export default function App() {
   const [bufferData, setBufferData] = useState(null);
   const [generatingBuffer, setGeneratingBuffer] = useState(false);
 
+  // Area measurement and spatial-query states.
+  const [areaDrawing, setAreaDrawing] = useState(false);
+  const [areaPoints, setAreaPoints] = useState([]);
+  const [areaData, setAreaData] = useState(null);
+  const [areaResult, setAreaResult] = useState(null);
+  const [calculatingArea, setCalculatingArea] = useState(false);
+
+  const [queryLongitude, setQueryLongitude] = useState("73.8567");
+  const [queryLatitude, setQueryLatitude] = useState("18.5204");
+  const [queryRadius, setQueryRadius] = useState("1000");
+  const [spatialQueryData, setSpatialQueryData] = useState(null);
+  const [spatialQueryCount, setSpatialQueryCount] = useState(null);
+  const [runningSpatialQuery, setRunningSpatialQuery] = useState(false);
+
   // Distance Calculation states.
   const [pointALon, setPointALon] = useState("73.8567");
   const [pointALat, setPointALat] = useState("18.5204");
@@ -128,6 +182,8 @@ export default function App() {
 
   const [placeAName, setPlaceAName] = useState("");
   const [placeBName, setPlaceBName] = useState("");
+  // Forces recalculation even when a user re-selects the same search result.
+  const [selectionRevision, setSelectionRevision] = useState(0);
 
   const [selectedPlace, setSelectedPlace] = useState(null);
 
@@ -366,6 +422,122 @@ export default function App() {
   }
 
   // Search for a place.
+
+  // Start a fresh polygon drawing session.
+  function startAreaDrawing() {
+    setAreaPoints([]);
+    setAreaData(null);
+    setAreaResult(null);
+    setAreaDrawing(true);
+    setStatus("Area drawing started. Click at least three points on the map.");
+  }
+
+  function addAreaPoint(point) {
+    setAreaPoints((current) => [...current, point]);
+  }
+
+  function clearAreaDrawing() {
+    setAreaDrawing(false);
+    setAreaPoints([]);
+    setAreaData(null);
+    setAreaResult(null);
+    setStatus("Area measurement cleared.");
+  }
+
+  async function calculateArea() {
+    if (areaPoints.length < 3) {
+      setStatus("Please add at least three points on the map before calculating area.");
+      return;
+    }
+
+    const ring = areaPoints.map(([lat, lon]) => [lon, lat]);
+    ring.push(ring[0]);
+
+    const geometry = {
+      type: "Polygon",
+      coordinates: [ring]
+    };
+
+    try {
+      setCalculatingArea(true);
+      setAreaDrawing(false);
+      setStatus("Calculating polygon area...");
+
+      const response = await fetch(`${API}/api/analysis/area`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ geometry })
+      });
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.detail || "Area calculation failed.");
+      }
+
+      setAreaData(result.geojson);
+      setAreaResult({
+        squareMetres: Number(result.area_m2).toLocaleString(undefined, { maximumFractionDigits: 2 }),
+        hectares: Number(result.area_hectares).toLocaleString(undefined, { maximumFractionDigits: 4 }),
+        squareKilometres: Number(result.area_km2).toLocaleString(undefined, { maximumFractionDigits: 6 })
+      });
+      setStatus("Polygon area calculated successfully.");
+    } catch (error) {
+      console.error("Area calculation error:", error);
+      setStatus(error.message);
+    } finally {
+      setCalculatingArea(false);
+    }
+  }
+
+  async function runSpatialQuery() {
+    const lon = Number(queryLongitude);
+    const lat = Number(queryLatitude);
+    const radius = Number(queryRadius);
+
+    if (!Number.isFinite(lon) || !Number.isFinite(lat) ||
+        lon < -180 || lon > 180 || lat < -90 || lat > 90 ||
+        !Number.isFinite(radius) || radius <= 0 || radius > 100000) {
+      setStatus("Enter valid coordinates and a radius between 1 and 100000 metres.");
+      return;
+    }
+
+    try {
+      setRunningSpatialQuery(true);
+      setStatus("Searching for nearby GIS features...");
+      const response = await fetch(`${API}/api/analysis/spatial-query`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          longitude: lon,
+          latitude: lat,
+          radius_m: radius
+        })
+      });
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.detail || "Spatial query failed.");
+      }
+
+      setSpatialQueryData(result.geojson);
+      setSpatialQueryCount(result.feature_count);
+      setStatus(`Spatial query completed: ${result.feature_count} feature(s) found within ${radius} metres.`);
+    } catch (error) {
+      console.error("Spatial query error:", error);
+      setSpatialQueryData(null);
+      setSpatialQueryCount(null);
+      setStatus(error.message);
+    } finally {
+      setRunningSpatialQuery(false);
+    }
+  }
+
+  function clearSpatialQuery() {
+    setSpatialQueryData(null);
+    setSpatialQueryCount(null);
+    setStatus("Spatial query results cleared.");
+  }
+
   async function searchPlace(placeQuery, point) {
     if (placeQuery.trim().length < 3) {
       alert("Please enter at least 3 characters to search.");
@@ -559,6 +731,7 @@ export default function App() {
 
   // Select a search result.
   function selectPlace(place, point) {
+    console.log("SELECT PLACE FUNCTION IS RUNNING");
     const lat = Number(place.latitude);
     const lon = Number(place.longitude);
 
@@ -593,6 +766,9 @@ export default function App() {
       latitude: lat,
       longitude: lon
     });
+
+    // Trigger the distance effect for every selection, including identical coordinates.
+    setSelectionRevision((revision) => revision + 1);
 
     // Invalidate previous distance requests.
     distanceRequestId.current += 1;
@@ -654,6 +830,7 @@ export default function App() {
   }, [
     placeAName,
     placeBName,
+    selectionRevision,
     pointALat,
     pointALon,
     pointBLat,
@@ -665,20 +842,22 @@ export default function App() {
     refreshData();
   }, []);
 
-  // Filter map features according to layer visibility.
-  const visibleFeatures = data
-    ? {
-        ...data,
-        features: data.features.filter((feature) => {
-          const source = feature.properties?.source;
+  // Keep the GeoJSON object stable while unrelated controls (such as area
+  // drawing) update. Rebuilding it on every click makes Leaflet reprocess the
+  // complete feature collection and can make drawing feel unresponsive.
+  const visibleFeatures = useMemo(() => {
+    if (!data) return null;
 
-          if (source === "sample") return showSample;
-          if (source === "uploaded") return showUploaded;
-
-          return false;
-        })
-      }
-    : null;
+    return {
+      ...data,
+      features: data.features.filter((feature) => {
+        const source = feature.properties?.source;
+        if (source === "sample") return showSample;
+        if (source === "uploaded") return showUploaded;
+        return false;
+      })
+    };
+  }, [data, showSample, showUploaded]);
 
   const sampleLayer = layers.find(
     (layer) => layer.id === "sample-points"
@@ -837,6 +1016,64 @@ export default function App() {
                   <p className="buffer-success">
                     Buffer generated successfully: {distance} metres.
                   </p>
+                )}
+              </div>
+            </div>
+
+            {/* Area Calculation */}
+            <div className="analysis-extra-section">
+              <div className="buffer-card">
+                <h4>Area Calculation</h4>
+                <p>Draw a polygon on the map to calculate its geographic area.</p>
+                <p className="analysis-help">
+                  Click Start Drawing, add at least three map points, then calculate.
+                  The final edge closes automatically.
+                </p>
+                <div className="analysis-button-row">
+                  <button type="button" onClick={startAreaDrawing} disabled={calculatingArea || areaDrawing}>
+                    {areaDrawing ? "Drawing..." : "Start Drawing"}
+                  </button>
+                  <button type="button" onClick={calculateArea} disabled={areaPoints.length < 3 || calculatingArea}>
+                    {calculatingArea ? "Calculating..." : "Calculate Area"}
+                  </button>
+                  <button type="button" className="clear-analysis" onClick={clearAreaDrawing}>
+                    Clear
+                  </button>
+                </div>
+                <p className="analysis-help">Points added: {areaPoints.length}</p>
+                {areaResult && (
+                  <div className="analysis-result">
+                    <strong>Measured Area</strong>
+                    <p>{areaResult.squareMetres} m²</p>
+                    <p>{areaResult.hectares} hectares</p>
+                    <p>{areaResult.squareKilometres} km²</p>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Spatial Query */}
+            <div className="analysis-extra-section">
+              <div className="buffer-card">
+                <h4>Nearby Feature Spatial Query</h4>
+                <p>Find sample and uploaded GIS features within a radius.</p>
+                <label>Center Longitude</label>
+                <input type="number" step="any" value={queryLongitude} onChange={(event) => setQueryLongitude(event.target.value)} />
+                <label>Center Latitude</label>
+                <input type="number" step="any" value={queryLatitude} onChange={(event) => setQueryLatitude(event.target.value)} />
+                <label>Search Radius (metres)</label>
+                <input type="number" min="1" max="100000" value={queryRadius} onChange={(event) => setQueryRadius(event.target.value)} />
+                <button type="button" onClick={runSpatialQuery} disabled={runningSpatialQuery || uploading || deleting}>
+                  {runningSpatialQuery ? "Searching..." : "Find Nearby Features"}
+                </button>
+                <button type="button" className="clear-analysis" onClick={clearSpatialQuery} disabled={!spatialQueryData}>
+                  Clear Query Results
+                </button>
+                {spatialQueryCount !== null && (
+                  <div className="analysis-result">
+                    <strong>Query Result</strong>
+                    <p>{spatialQueryCount} feature(s) found within {queryRadius} metres.</p>
+                  </div>
                 )}
               </div>
             </div>
@@ -1119,6 +1356,7 @@ export default function App() {
             <MapEvents
               onBoundsChange={(bbox) => loadFeatures(bbox)}
             />
+            <AreaDrawHandler drawing={areaDrawing} onAddPoint={addAreaPoint} />
 
             <MapController selectedPlace={selectedPlace} />
 
@@ -1167,7 +1405,6 @@ export default function App() {
             {/* Existing geographic features */}
             {visibleFeatures && (
               <GeoJSON
-                key={JSON.stringify(visibleFeatures)}
                 data={visibleFeatures}
                 pointToLayer={(feature, latlng) =>
                   L.circleMarker(latlng, {
@@ -1217,7 +1454,6 @@ export default function App() {
             {/* Buffer polygon */}
             {bufferData && (
               <GeoJSON
-                key={JSON.stringify(bufferData)}
                 data={bufferData}
                 style={{
                   color: "#ea580c",
@@ -1229,6 +1465,38 @@ export default function App() {
                   layer.bindPopup(
                     `Buffer Analysis: ${feature.properties.distance_m} metres`
                   );
+                }}
+              />
+            )}
+
+            {/* Polygon currently being drawn */}
+            {areaPoints.length > 0 && (
+              <Polygon
+                positions={areaPoints}
+                pathOptions={{ color: "#7c3aed", weight: 3, fillColor: "#a78bfa", fillOpacity: 0.25, dashArray: "6 6" }}
+              />
+            )}
+
+            {/* Completed area polygon */}
+            {areaData && (
+              <GeoJSON
+                data={areaData}
+                style={{ color: "#7c3aed", weight: 3, fillColor: "#a78bfa", fillOpacity: 0.35 }}
+                onEachFeature={(feature, layer) => layer.bindPopup(`Measured area: ${Number(feature.properties.area_m2).toLocaleString()} m²`)}
+              />
+            )}
+
+            {/* Nearby spatial-query features */}
+            {spatialQueryData && (
+              <GeoJSON
+                data={spatialQueryData}
+                pointToLayer={(feature, latlng) => L.circleMarker(latlng, {
+                  radius: 9, color: "#047857", fillColor: "#34d399", fillOpacity: 0.9, weight: 2
+                })}
+                style={{ color: "#047857", weight: 3, fillColor: "#34d399", fillOpacity: 0.25 }}
+                onEachFeature={(feature, layer) => {
+                  const props = feature.properties || {};
+                  layer.bindPopup(`${props.name || "Feature"}<br/>Category: ${props.category || "N/A"}<br/>Distance: ${props.distance_m} metres`);
                 }}
               />
             )}

@@ -626,3 +626,53 @@ footer {
   background: #e4e7ec;
   cursor: not-allowed;
 }
+
+
+/* =====================================
+   14. AREA AND SPATIAL QUERY TOOLS
+===================================== */
+.analysis-extra-section {
+  margin-top: 18px;
+}
+
+.analysis-help {
+  color: #667085;
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 8px 0;
+}
+
+.analysis-button-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.analysis-button-row button,
+.buffer-card button.clear-analysis {
+  width: 100%;
+  margin-top: 8px;
+  padding: 9px;
+}
+
+.analysis-button-row button.clear-analysis,
+.buffer-card button.clear-analysis {
+  background: #667085;
+}
+
+.analysis-result {
+  margin-top: 12px;
+  padding: 11px;
+  border-radius: 8px;
+  background: #f5f3ff;
+  border: 1px solid #ddd6fe;
+  color: #5b21b6;
+  overflow-wrap: anywhere;
+}
+
+.analysis-result p {
+  margin: 7px 0 0;
+  color: #5b21b6;
+  font-size: 12px;
+  font-weight: 600;
+}

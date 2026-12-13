@@ -20,7 +20,7 @@ app = FastAPI(title="Web GIS API", version="0.2.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -506,6 +506,126 @@ async def distance_analysis(request: Request):
             status_code=500,
             detail="Distance calculation failed."
         ) from exc
+
+
+
+# Calculate the geodesic area of a user-drawn Polygon or MultiPolygon.
+@app.post("/api/analysis/area")
+async def area_analysis(request: Request):
+    try:
+        payload = await request.json()
+        geometry = payload.get("geometry")
+        if not isinstance(geometry, dict):
+            raise HTTPException(status_code=400, detail="A GeoJSON Polygon or MultiPolygon geometry is required.")
+
+        geometry_type = geometry.get("type")
+        if geometry_type not in ("Polygon", "MultiPolygon"):
+            raise HTTPException(status_code=400, detail="Only Polygon and MultiPolygon geometries can be measured.")
+
+        geometry_json = json.dumps(geometry)
+        sql = """
+            WITH input_geom AS (
+                SELECT ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326) AS geom
+            )
+            SELECT
+                ST_IsValid(geom) AS is_valid,
+                ST_Area(geom::geography) AS area_m2,
+                ST_AsGeoJSON(geom)::json AS geometry
+            FROM input_geom
+        """
+        with get_connection() as conn:
+            result = conn.execute(sql, (geometry_json,)).fetchone()
+
+        if not result or not result["is_valid"]:
+            raise HTTPException(status_code=400, detail="The drawn polygon is invalid. Please draw a non-crossing polygon.")
+
+        area_m2 = float(result["area_m2"])
+        if area_m2 <= 0:
+            raise HTTPException(status_code=400, detail="The polygon area must be greater than zero.")
+
+        return {
+            "status": "success",
+            "area_m2": round(area_m2, 2),
+            "area_hectares": round(area_m2 / 10000, 4),
+            "area_km2": round(area_m2 / 1000000, 6),
+            "geojson": {
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "geometry": result["geometry"],
+                    "properties": {"analysis": "Area Calculation", "area_m2": round(area_m2, 2)}
+                }]
+            }
+        }
+    except HTTPException:
+        raise
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid area input: {exc}") from exc
+    except Exception as exc:
+        print("Area analysis error:", str(exc))
+        raise HTTPException(status_code=500, detail="Area calculation failed.") from exc
+
+
+# Find sample and uploaded features within a geodesic radius of a point.
+@app.post("/api/analysis/spatial-query")
+async def spatial_query(request: Request):
+    try:
+        payload = await request.json()
+        longitude = float(payload.get("longitude"))
+        latitude = float(payload.get("latitude"))
+        radius_m = float(payload.get("radius_m", 1000))
+
+        if not (-180 <= longitude <= 180 and -90 <= latitude <= 90):
+            raise HTTPException(status_code=400, detail="Longitude or latitude is outside the valid range.")
+        if not (0 < radius_m <= 100000):
+            raise HTTPException(status_code=400, detail="Radius must be greater than 0 and no more than 100000 metres.")
+
+        sql = """
+            WITH origin AS (
+                SELECT ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography AS geog
+            ),
+            candidates AS (
+                SELECT id, name, category, geom, 'sample' AS source FROM gis_features
+                UNION ALL
+                SELECT id, name, category, geom, 'uploaded' AS source FROM uploaded_features
+            )
+            SELECT c.id, c.name, c.category, c.source,
+                   ST_Distance(c.geom::geography, o.geog) AS distance_m,
+                   ST_AsGeoJSON(c.geom)::json AS geometry
+            FROM candidates c CROSS JOIN origin o
+            WHERE ST_DWithin(c.geom::geography, o.geog, %s)
+            ORDER BY distance_m ASC
+        """
+        with get_connection() as conn:
+            rows = conn.execute(sql, (longitude, latitude, radius_m)).fetchall()
+
+        features = [{
+            "type": "Feature",
+            "id": row["id"],
+            "geometry": row["geometry"],
+            "properties": {
+                "name": row["name"],
+                "category": row["category"],
+                "source": row["source"],
+                "distance_m": round(float(row["distance_m"]), 2)
+            }
+        } for row in rows]
+
+        return {
+            "status": "success",
+            "center": {"longitude": longitude, "latitude": latitude},
+            "radius_m": radius_m,
+            "feature_count": len(features),
+            "geojson": {"type": "FeatureCollection", "features": features}
+        }
+    except HTTPException:
+        raise
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid spatial query input: {exc}") from exc
+    except Exception as exc:
+        print("Spatial query error:", str(exc))
+        raise HTTPException(status_code=500, detail="Spatial query failed.") from exc
+
 
 # Cache previous place searches to avoid repeated requests.
 geocode_cache = {}

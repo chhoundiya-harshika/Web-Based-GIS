@@ -91,6 +91,46 @@ function AreaDrawHandler({ drawing, onAddPoint }) {
   return null;
 }
 
+// Select one test point on the map for Point-in-Polygon analysis.
+function PointInPolygonClickHandler({ active, onSelectPoint }) {
+  const map = useMap();
+
+  useMapEvents({
+    click(event) {
+      if (active) onSelectPoint(event.latlng);
+    }
+  });
+
+  useEffect(() => {
+    const container = map.getContainer();
+    const previousCursor = container.style.cursor;
+    if (active) container.style.cursor = "crosshair";
+    return () => { container.style.cursor = previousCursor; };
+  }, [active, map]);
+
+  return null;
+}
+
+// Select a map location for Nearest Feature Analysis.
+function NearestFeatureClickHandler({ active, onSelectPoint }) {
+  const map = useMap();
+
+  useMapEvents({
+    click(event) {
+      if (active) onSelectPoint(event.latlng);
+    }
+  });
+
+  useEffect(() => {
+    const container = map.getContainer();
+    const previousCursor = container.style.cursor;
+    if (active) container.style.cursor = "crosshair";
+    return () => { container.style.cursor = previousCursor; };
+  }, [active, map]);
+
+  return null;
+}
+
 // Automatically adjust the map to display the latest distance line.
 function DistanceMapController({ distanceData }) {
   const map = useMap();
@@ -122,6 +162,18 @@ function DistanceMapController({ distanceData }) {
   return null;
 }
 
+// Automatically frame the calculated road route on the map.
+function RouteMapController({ routeData }) {
+  const map = useMap();
+  useEffect(() => {
+    const coordinates = routeData?.geojson?.features?.[0]?.geometry?.coordinates;
+    if (!coordinates || coordinates.length < 2) return;
+    const bounds = L.latLngBounds(coordinates.map(([longitude, latitude]) => [latitude, longitude]));
+    if (bounds.isValid()) map.fitBounds(bounds, { padding: [55, 55], maxZoom: 15, animate: true });
+  }, [routeData, map]);
+  return null;
+}
+
 export default function App() {
   const [data, setData] = useState(null);
   const [layers, setLayers] = useState([]);
@@ -150,6 +202,24 @@ export default function App() {
   const [areaData, setAreaData] = useState(null);
   const [areaResult, setAreaResult] = useState(null);
   const [calculatingArea, setCalculatingArea] = useState(false);
+  const [intersectionData, setIntersectionData] = useState(null);
+  const [intersectionCount, setIntersectionCount] = useState(null);
+  const [runningIntersection, setRunningIntersection] = useState(false);
+
+  // Point-in-Polygon analysis states.
+  const [pointPickMode, setPointPickMode] = useState(false);
+  const [pointInPolygonResult, setPointInPolygonResult] = useState(null);
+  const [checkingPointInPolygon, setCheckingPointInPolygon] = useState(false);
+
+
+  // Nearest Feature Analysis states.
+  const [nearestPickMode, setNearestPickMode] = useState(false);
+  const [nearestFeatureResult, setNearestFeatureResult] = useState(null);
+  const [findingNearestFeature, setFindingNearestFeature] = useState(false);
+
+  // OpenStreetMap road-network routing states.
+  const [networkRoute, setNetworkRoute] = useState(null);
+  const [calculatingNetworkRoute, setCalculatingNetworkRoute] = useState(false);
 
   const [queryLongitude, setQueryLongitude] = useState("73.8567");
   const [queryLatitude, setQueryLatitude] = useState("18.5204");
@@ -428,6 +498,10 @@ export default function App() {
     setAreaPoints([]);
     setAreaData(null);
     setAreaResult(null);
+    setIntersectionData(null);
+    setIntersectionCount(null);
+    setPointPickMode(false);
+    setPointInPolygonResult(null);
     setAreaDrawing(true);
     setStatus("Area drawing started. Click at least three points on the map.");
   }
@@ -441,7 +515,11 @@ export default function App() {
     setAreaPoints([]);
     setAreaData(null);
     setAreaResult(null);
-    setStatus("Area measurement cleared.");
+    setIntersectionData(null);
+    setIntersectionCount(null);
+    setPointPickMode(false);
+    setPointInPolygonResult(null);
+    setStatus("Area measurement and spatial-analysis results cleared.");
   }
 
   async function calculateArea() {
@@ -487,6 +565,191 @@ export default function App() {
     } finally {
       setCalculatingArea(false);
     }
+  }
+
+  async function runIntersectionQuery() {
+    if (areaPoints.length < 3) {
+      setStatus("Please draw a polygon with at least three points first.");
+      return;
+    }
+
+    const ring = areaPoints.map(([lat, lon]) => [lon, lat]);
+    ring.push(ring[0]);
+    const geometry = { type: "Polygon", coordinates: [ring] };
+
+    try {
+      setRunningIntersection(true);
+      setStatus("Finding features that intersect the drawn polygon...");
+      const response = await fetch(`${API}/api/analysis/intersection`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ geometry })
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.detail || "Polygon intersection analysis failed.");
+      }
+      setIntersectionData(result.geojson);
+      setIntersectionCount(result.feature_count);
+      setStatus(`Intersection analysis completed: ${result.feature_count} intersecting feature(s) found.`);
+    } catch (error) {
+      console.error("Intersection analysis error:", error);
+      setIntersectionData(null);
+      setIntersectionCount(null);
+      setStatus(error.message);
+    } finally {
+      setRunningIntersection(false);
+    }
+  }
+
+  function clearIntersectionQuery() {
+    setIntersectionData(null);
+    setIntersectionCount(null);
+    setStatus("Polygon intersection results cleared.");
+  }
+
+  function activatePointPickMode() {
+    if (areaPoints.length < 3) {
+      setStatus("Please draw a polygon with at least three points using Area Calculation first.");
+      return;
+    }
+    if (areaDrawing) {
+      setStatus("Finish drawing the polygon before selecting a test point.");
+      return;
+    }
+    setNearestPickMode(false);
+    setPointInPolygonResult(null);
+    setPointPickMode(true);
+    setStatus("Click any location on the map to test whether it is inside the polygon.");
+  }
+
+  async function checkPointInPolygon(latlng) {
+    if (!pointPickMode || areaPoints.length < 3) return;
+    setPointPickMode(false);
+    const ring = areaPoints.map(([lat, lon]) => [lon, lat]);
+    ring.push(ring[0]);
+    const geometry = { type: "Polygon", coordinates: [ring] };
+    try {
+      setCheckingPointInPolygon(true);
+      setStatus("Checking the selected point against your polygon...");
+      const response = await fetch(`${API}/api/analysis/point-in-polygon`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          geometry,
+          point: { longitude: latlng.lng, latitude: latlng.lat }
+        })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "Point-in-Polygon analysis failed.");
+      setPointInPolygonResult(result);
+      setStatus(`Point-in-Polygon result: ${result.relation.replaceAll("_", " ")}.`);
+    } catch (error) {
+      console.error("Point-in-Polygon error:", error);
+      setPointInPolygonResult(null);
+      setStatus(error.message);
+    } finally {
+      setCheckingPointInPolygon(false);
+    }
+  }
+
+  function clearPointInPolygon() {
+    setPointPickMode(false);
+    setPointInPolygonResult(null);
+    setStatus("Point-in-Polygon result cleared.");
+  }
+
+
+  function activateNearestFeaturePickMode() {
+    setPointPickMode(false);
+    setPointInPolygonResult(null);
+    setNearestFeatureResult(null);
+    setNearestPickMode(true);
+    setStatus("Click any location on the map to find its nearest GIS feature.");
+  }
+
+  async function findNearestFeature(latlng) {
+    if (!nearestPickMode) return;
+    setNearestPickMode(false);
+
+    try {
+      setFindingNearestFeature(true);
+      setStatus("Searching for the nearest sample or uploaded GIS feature...");
+      const response = await fetch(`${API}/api/analysis/nearest-feature`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ longitude: latlng.lng, latitude: latlng.lat })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "Nearest Feature Analysis failed.");
+      setNearestFeatureResult(result);
+      if (result.found) {
+        setStatus(`Nearest feature: ${result.feature.name || "Unnamed feature"}, ${result.distance_m} metres away.`);
+      } else {
+        setStatus(result.message || "No GIS features were found.");
+      }
+    } catch (error) {
+      console.error("Nearest Feature Analysis error:", error);
+      setNearestFeatureResult(null);
+      setStatus(error.message);
+    } finally {
+      setFindingNearestFeature(false);
+    }
+  }
+
+  function clearNearestFeature() {
+    setNearestPickMode(false);
+    setNearestFeatureResult(null);
+    setStatus("Nearest Feature Analysis result cleared.");
+  }
+
+  async function calculateNetworkRoute() {
+    const startLongitude = Number(pointALon);
+    const startLatitude = Number(pointALat);
+    const endLongitude = Number(pointBLon);
+    const endLatitude = Number(pointBLat);
+
+    if (![startLongitude, startLatitude, endLongitude, endLatitude].every(Number.isFinite) ||
+        startLongitude < -180 || startLongitude > 180 || endLongitude < -180 || endLongitude > 180 ||
+        startLatitude < -90 || startLatitude > 90 || endLatitude < -90 || endLatitude > 90) {
+      setStatus("Enter valid coordinates for both route locations.");
+      return;
+    }
+    if (Math.abs(startLongitude - endLongitude) < 1e-9 && Math.abs(startLatitude - endLatitude) < 1e-9) {
+      setStatus("Choose two different locations for the road route.");
+      return;
+    }
+
+    try {
+      setCalculatingNetworkRoute(true);
+      setNetworkRoute(null);
+      setStatus("Calculating the fastest driving route on the road network...");
+      const response = await fetch(`${API}/api/analysis/network-route`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          start_longitude: startLongitude,
+          start_latitude: startLatitude,
+          end_longitude: endLongitude,
+          end_latitude: endLatitude
+        })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "Network Analysis failed.");
+      setNetworkRoute(result);
+      setStatus(`Driving route calculated: ${result.distance_km} km, approximately ${result.duration_minutes} minutes.`);
+    } catch (error) {
+      console.error("Network Analysis error:", error);
+      setNetworkRoute(null);
+      setStatus(error.message || "Could not calculate the road route.");
+    } finally {
+      setCalculatingNetworkRoute(false);
+    }
+  }
+
+  function clearNetworkRoute() {
+    setNetworkRoute(null);
+    setStatus("Network route cleared.");
   }
 
   async function runSpatialQuery() {
@@ -1052,6 +1315,136 @@ export default function App() {
               </div>
             </div>
 
+            {/* Polygon Intersection Analysis */}
+            <div className="analysis-extra-section">
+              <div className="buffer-card">
+                <h4>Polygon Intersection Analysis</h4>
+                <p>Find sample and uploaded GIS features that touch or lie inside your drawn polygon.</p>
+                <p className="analysis-help">First draw a polygon using Area Calculation. Then run this query to highlight intersecting features on the map.</p>
+                <div className="analysis-button-row">
+                  <button type="button" onClick={runIntersectionQuery} disabled={areaPoints.length < 3 || runningIntersection || areaDrawing}>
+                    {runningIntersection ? "Finding Intersections..." : "Find Intersecting Features"}
+                  </button>
+                  <button type="button" className="clear-analysis" onClick={clearIntersectionQuery} disabled={!intersectionData}>
+                    Clear Results
+                  </button>
+                </div>
+                {intersectionCount !== null && (
+                  <div className="analysis-result">
+                    <strong>Intersection Result</strong>
+                    <p>{intersectionCount} intersecting feature(s) found.</p>
+                    {intersectionCount > 0 && (
+                      <ul>
+                        {intersectionData.features.map((feature, index) => (
+                          <li key={`${feature.properties?.source || "feature"}-${feature.id ?? index}`}>
+                            <strong>{feature.properties?.name || "Unnamed feature"}</strong> — {feature.properties?.category || "Uncategorised"} ({feature.properties?.source || "unknown"})
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Point-in-Polygon Analysis */}
+            <div className="analysis-extra-section">
+              <div className="buffer-card">
+                <h4>Point-in-Polygon Analysis</h4>
+                <p>Check whether a selected map location is inside, outside, or on the boundary of your drawn polygon.</p>
+                <p className="analysis-help">First draw a polygon using Area Calculation. Then select a point on the map.</p>
+                <div className="analysis-button-row">
+                  <button type="button" onClick={activatePointPickMode} disabled={areaPoints.length < 3 || areaDrawing || pointPickMode || checkingPointInPolygon}>
+                    {pointPickMode ? "Click a Point on the Map..." : checkingPointInPolygon ? "Checking Point..." : "Select Point on Map"}
+                  </button>
+                  <button type="button" className="clear-analysis" onClick={clearPointInPolygon} disabled={!pointInPolygonResult && !pointPickMode}>
+                    Clear Result
+                  </button>
+                </div>
+                {pointPickMode && <p className="analysis-help">Map selection is active. Click once on the map to test that location.</p>}
+                {pointInPolygonResult && (
+                  <div className="analysis-result">
+                    <strong>Point-in-Polygon Result</strong>
+                    <p><strong>Relationship:</strong> {pointInPolygonResult.relation.replaceAll("_", " ").toUpperCase()}</p>
+                    <p><strong>Longitude:</strong> {Number(pointInPolygonResult.point.longitude).toFixed(6)}</p>
+                    <p><strong>Latitude:</strong> {Number(pointInPolygonResult.point.latitude).toFixed(6)}</p>
+                    <p>{pointInPolygonResult.message}</p>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Nearest Feature Analysis */}
+            <div className="analysis-extra-section">
+              <div className="buffer-card">
+                <h4>Nearest Feature Analysis</h4>
+                <p>Find the closest feature from your sample and uploaded GIS layers to any location you select on the map.</p>
+                <p className="analysis-help">Click Select Location, then click once anywhere on the map. A marker will show your selected location and the nearest feature will be highlighted.</p>
+                <div className="analysis-button-row">
+                  <button type="button" onClick={activateNearestFeaturePickMode} disabled={nearestPickMode || findingNearestFeature}>
+                    {nearestPickMode ? "Click a Location on the Map..." : findingNearestFeature ? "Searching..." : "Select Location on Map"}
+                  </button>
+                  <button type="button" className="clear-analysis" onClick={clearNearestFeature} disabled={!nearestFeatureResult && !nearestPickMode}>
+                    Clear Result
+                  </button>
+                </div>
+                {nearestPickMode && <p className="analysis-help">Selection is active. Click a location on the map to continue.</p>}
+                {nearestFeatureResult && (
+                  <div className="analysis-result">
+                    <strong>Nearest Feature Result</strong>
+                    {nearestFeatureResult.found ? (
+                      <>
+                        <p><strong>Name:</strong> {nearestFeatureResult.feature.name || "Unnamed feature"}</p>
+                        <p><strong>Category:</strong> {nearestFeatureResult.feature.category || "N/A"}</p>
+                        <p><strong>Source:</strong> {nearestFeatureResult.feature.source}</p>
+                        <p><strong>Distance:</strong> {Number(nearestFeatureResult.distance_m).toLocaleString()} metres ({(Number(nearestFeatureResult.distance_m) / 1000).toFixed(3)} km)</p>
+                        <p>{nearestFeatureResult.message}</p>
+                      </>
+                    ) : (
+                      <p>{nearestFeatureResult.message}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Network Analysis - OpenStreetMap driving route */}
+            <div className="analysis-extra-section">
+              <div className="buffer-card">
+                <h4>Network Analysis – Driving Route</h4>
+                <p>Calculate the fastest road route between Point A and Point B using OpenStreetMap road data.</p>
+                <p className="analysis-help">Search for Point A and Point B in the Distance Calculation section below, or enter their coordinates manually. This tool follows roads rather than drawing a straight line.</p>
+                <div className="analysis-button-row">
+                  <button type="button" onClick={calculateNetworkRoute} disabled={calculatingNetworkRoute || uploading || deleting}>
+                    {calculatingNetworkRoute ? "Calculating Route..." : "Find Driving Route"}
+                  </button>
+                  <button type="button" className="clear-analysis" onClick={clearNetworkRoute} disabled={!networkRoute || calculatingNetworkRoute}>Clear Route</button>
+                </div>
+                {calculatingNetworkRoute && <p className="analysis-help">Connecting to the road-routing service...</p>}
+                {networkRoute && (
+                  <div className="analysis-result">
+                    <strong>Driving Route Result</strong>
+                    <p><strong>Road distance:</strong> {networkRoute.distance_km} km ({Number(networkRoute.distance_m).toLocaleString()} m)</p>
+                    <p><strong>Estimated driving time:</strong> {networkRoute.duration_minutes} minutes</p>
+                    <p><strong>Routing source:</strong> {networkRoute.source}</p>
+                    {networkRoute.steps?.length > 0 && (
+                      <details>
+                        <summary>View turn-by-turn directions ({networkRoute.steps.length} steps)</summary>
+                        <ol>
+                          {networkRoute.steps.map((step, index) => (
+                            <li key={`${step.road}-${index}`}>
+                              <strong>{step.instruction}</strong> on {step.road} — {step.distance_m >= 1000 ? `${(step.distance_m / 1000).toFixed(2)} km` : `${Math.round(step.distance_m)} m`}
+                            </li>
+                          ))}
+                        </ol>
+                      </details>
+                    )}
+                    <p className="analysis-help">Travel time is an estimate from the routing profile; it does not include live traffic.</p>
+                  </div>
+                )}
+              </div>
+            </div>
+
             {/* Spatial Query */}
             <div className="analysis-extra-section">
               <div className="buffer-card">
@@ -1357,10 +1750,13 @@ export default function App() {
               onBoundsChange={(bbox) => loadFeatures(bbox)}
             />
             <AreaDrawHandler drawing={areaDrawing} onAddPoint={addAreaPoint} />
+            <PointInPolygonClickHandler active={pointPickMode} onSelectPoint={checkPointInPolygon} />
+            <NearestFeatureClickHandler active={nearestPickMode} onSelectPoint={findNearestFeature} />
 
             <MapController selectedPlace={selectedPlace} />
 
             <DistanceMapController distanceData={distanceData} />
+            <RouteMapController routeData={networkRoute} />
 
             {/* Point A marker */}
             {validPointA && (
@@ -1501,6 +1897,75 @@ export default function App() {
               />
             )}
 
+            {/* Features intersecting the drawn polygon */}
+            {intersectionData && (
+              <GeoJSON
+                data={intersectionData}
+                pointToLayer={(feature, latlng) => L.circleMarker(latlng, {
+                  radius: 11, color: "#be185d", fillColor: "#f472b6", fillOpacity: 1, weight: 3
+                })}
+                style={{ color: "#be185d", weight: 4, fillColor: "#f9a8d4", fillOpacity: 0.45 }}
+                onEachFeature={(feature, layer) => {
+                  const props = feature.properties || {};
+                  layer.bindPopup(`<strong>${props.name || "Feature"}</strong><br/>Category: ${props.category || "N/A"}<br/>Source: ${props.source || "N/A"}`);
+                }}
+              />
+            )}
+
+            {/* Selected test point for Point-in-Polygon analysis */}
+            {pointInPolygonResult?.point && (
+              <Marker position={[pointInPolygonResult.point.latitude, pointInPolygonResult.point.longitude]}>
+                <Popup>
+                  <strong>Point-in-Polygon</strong><br />
+                  {pointInPolygonResult.relation.replaceAll("_", " ").toUpperCase()}<br />
+                  {pointInPolygonResult.message}
+                </Popup>
+              </Marker>
+            )}
+
+            {/* Selected location and nearest matching GIS feature */}
+            {nearestFeatureResult?.point && (
+              <Marker position={[nearestFeatureResult.point.latitude, nearestFeatureResult.point.longitude]}>
+                <Popup>
+                  <strong>Selected Search Location</strong><br />
+                  Nearest feature: {nearestFeatureResult.feature?.name || "Not found"}<br />
+                  {nearestFeatureResult.found ? `Distance: ${nearestFeatureResult.distance_m} metres` : nearestFeatureResult.message}
+                </Popup>
+              </Marker>
+            )}
+            {nearestFeatureResult?.found && nearestFeatureResult.geojson && (
+              <GeoJSON
+                data={nearestFeatureResult.geojson}
+                pointToLayer={(feature, latlng) => L.circleMarker(latlng, {
+                  radius: 12, color: "#c2410c", fillColor: "#fb923c", fillOpacity: 1, weight: 3
+                })}
+                style={{ color: "#c2410c", weight: 5, fillColor: "#fdba74", fillOpacity: 0.5 }}
+                onEachFeature={(feature, layer) => {
+                  const props = feature.properties || {};
+                  layer.bindPopup(`<strong>Nearest: ${props.name || "Feature"}</strong><br/>Category: ${props.category || "N/A"}<br/>Source: ${props.source || "N/A"}<br/>Distance: ${props.distance_m} metres`);
+                }}
+              />
+            )}
+
+            {/* OpenStreetMap road-network driving route */}
+            {networkRoute?.geojson && (
+              <>
+                <GeoJSON
+                  data={networkRoute.geojson}
+                  style={{ color: "#0891b2", weight: 7, opacity: 0.9 }}
+                  onEachFeature={(feature, layer) => {
+                    layer.bindPopup(`Driving route: ${networkRoute.distance_km} km · approximately ${networkRoute.duration_minutes} minutes`);
+                  }}
+                />
+                <Marker position={[networkRoute.start.latitude, networkRoute.start.longitude]}>
+                  <Popup><strong>Route Start (A)</strong><br />{placeAName || "Start location"}</Popup>
+                </Marker>
+                <Marker position={[networkRoute.end.latitude, networkRoute.end.longitude]}>
+                  <Popup><strong>Route Destination (B)</strong><br />{placeBName || "Destination"}</Popup>
+                </Marker>
+              </>
+            )}
+
             {/* Latest distance line */}
             {distanceData && (
               <GeoJSON
@@ -1528,3 +1993,4 @@ export default function App() {
     </main>
   );
 }
+g/

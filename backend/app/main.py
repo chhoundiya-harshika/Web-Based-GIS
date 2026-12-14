@@ -16,7 +16,7 @@ DATABASE_URL = os.getenv(
     "postgresql://gisuser:gispassword@localhost:5432/webgis"
 )
 
-app = FastAPI(title="Web GIS API", version="0.2.0")
+app = FastAPI(title="Web GIS API", version="0.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -627,6 +627,224 @@ async def spatial_query(request: Request):
         raise HTTPException(status_code=500, detail="Spatial query failed.") from exc
 
 
+# Find sample and uploaded GIS features that intersect a user-drawn polygon.
+@app.post("/api/analysis/intersection")
+async def intersection_analysis(request: Request):
+    try:
+        payload = await request.json()
+        geometry = payload.get("geometry")
+        if not isinstance(geometry, dict) or geometry.get("type") != "Polygon":
+            raise HTTPException(status_code=400, detail="A GeoJSON Polygon geometry is required.")
+
+        coordinates = geometry.get("coordinates")
+        if not isinstance(coordinates, list) or not coordinates or not isinstance(coordinates[0], list):
+            raise HTTPException(status_code=400, detail="The polygon must contain a coordinate ring.")
+        ring = coordinates[0]
+        if len(ring) < 4:
+            raise HTTPException(status_code=400, detail="Draw at least three polygon vertices.")
+        for point in ring:
+            if (not isinstance(point, (list, tuple)) or len(point) < 2
+                    or not all(isinstance(value, (int, float)) for value in point[:2])
+                    or not (-180 <= point[0] <= 180) or not (-90 <= point[1] <= 90)):
+                raise HTTPException(status_code=400, detail="Polygon coordinates are invalid.")
+
+        geometry_json = json.dumps(geometry)
+        sql = """
+            WITH input_polygon AS (
+                SELECT ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326) AS geom
+            ),
+            candidates AS (
+                SELECT id, name, category, geom, 'sample' AS source FROM gis_features
+                UNION ALL
+                SELECT id, name, category, geom, 'uploaded' AS source FROM uploaded_features
+            )
+            SELECT c.id, c.name, c.category, c.source,
+                   ST_AsGeoJSON(c.geom)::json AS geometry
+            FROM candidates c CROSS JOIN input_polygon p
+            WHERE ST_Intersects(c.geom, p.geom)
+            ORDER BY c.source, c.name
+        """
+        with get_connection() as conn:
+            polygon_check = conn.execute(
+                "SELECT ST_IsValid(ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326)) AS valid",
+                (geometry_json,)
+            ).fetchone()
+            if not polygon_check or not polygon_check["valid"]:
+                raise HTTPException(status_code=400, detail="The polygon is invalid. Please draw a non-crossing polygon.")
+            rows = conn.execute(sql, (geometry_json,)).fetchall()
+
+        features = [{
+            "type": "Feature",
+            "id": row["id"],
+            "geometry": row["geometry"],
+            "properties": {
+                "name": row["name"],
+                "category": row["category"],
+                "source": row["source"]
+            }
+        } for row in rows]
+
+        return {
+            "status": "success",
+            "feature_count": len(features),
+            "geojson": {"type": "FeatureCollection", "features": features}
+        }
+    except HTTPException:
+        raise
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid intersection input: {exc}") from exc
+    except Exception as exc:
+        print("Intersection analysis error:", str(exc))
+        raise HTTPException(status_code=500, detail="Polygon intersection analysis failed.") from exc
+
+
+# Determine whether a user-selected point is inside, outside, or on a polygon boundary.
+@app.post("/api/analysis/point-in-polygon")
+async def point_in_polygon_analysis(request: Request):
+    try:
+        payload = await request.json()
+        geometry = payload.get("geometry")
+        point = payload.get("point") or {}
+
+        if not isinstance(geometry, dict) or geometry.get("type") != "Polygon":
+            raise HTTPException(status_code=400, detail="A GeoJSON Polygon geometry is required.")
+        coordinates = geometry.get("coordinates")
+        if not isinstance(coordinates, list) or not coordinates or not isinstance(coordinates[0], list):
+            raise HTTPException(status_code=400, detail="The polygon must contain a coordinate ring.")
+        ring = coordinates[0]
+        if len(ring) < 4:
+            raise HTTPException(status_code=400, detail="Draw at least three polygon vertices.")
+        for coordinate in ring:
+            if (not isinstance(coordinate, (list, tuple)) or len(coordinate) < 2
+                    or not all(isinstance(value, (int, float)) for value in coordinate[:2])
+                    or not (-180 <= coordinate[0] <= 180) or not (-90 <= coordinate[1] <= 90)):
+                raise HTTPException(status_code=400, detail="Polygon coordinates are invalid.")
+
+        longitude = float(point.get("longitude"))
+        latitude = float(point.get("latitude"))
+        if not (-180 <= longitude <= 180 and -90 <= latitude <= 90):
+            raise HTTPException(status_code=400, detail="Point longitude or latitude is outside the valid range.")
+
+        geometry_json = json.dumps(geometry)
+        sql = """
+            WITH input_polygon AS (
+                SELECT ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326) AS geom
+            ),
+            input_point AS (
+                SELECT ST_SetSRID(ST_MakePoint(%s, %s), 4326) AS geom
+            )
+            SELECT
+                ST_IsValid(p.geom) AS polygon_valid,
+                ST_Contains(p.geom, pt.geom) AS is_inside,
+                ST_Touches(p.geom, pt.geom) AS is_boundary
+            FROM input_polygon p CROSS JOIN input_point pt
+        """
+        with get_connection() as conn:
+            result = conn.execute(sql, (geometry_json, longitude, latitude)).fetchone()
+
+        if not result or not result["polygon_valid"]:
+            raise HTTPException(status_code=400, detail="The polygon is invalid. Please draw a non-crossing polygon.")
+
+        if result["is_inside"]:
+            relation = "inside"
+            message = "The selected point is inside the drawn polygon."
+        elif result["is_boundary"]:
+            relation = "on_boundary"
+            message = "The selected point lies on the polygon boundary."
+        else:
+            relation = "outside"
+            message = "The selected point is outside the drawn polygon."
+
+        return {
+            "status": "success",
+            "relation": relation,
+            "message": message,
+            "point": {"longitude": longitude, "latitude": latitude}
+        }
+    except HTTPException:
+        raise
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid Point-in-Polygon input: {exc}") from exc
+    except Exception as exc:
+        print("Point-in-Polygon analysis error:", str(exc))
+        raise HTTPException(status_code=500, detail="Point-in-Polygon analysis failed.") from exc
+
+
+
+# Find the closest sample or uploaded GIS feature to a user-selected map point.
+@app.post("/api/analysis/nearest-feature")
+async def nearest_feature_analysis(request: Request):
+    try:
+        payload = await request.json()
+        longitude = float(payload.get("longitude"))
+        latitude = float(payload.get("latitude"))
+
+        if not (-180 <= longitude <= 180 and -90 <= latitude <= 90):
+            raise HTTPException(status_code=400, detail="Point longitude or latitude is outside the valid range.")
+
+        sql = """
+            WITH origin AS (
+                SELECT ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography AS geog
+            ),
+            candidates AS (
+                SELECT id, name, category, geom, 'sample' AS source FROM gis_features
+                UNION ALL
+                SELECT id, name, category, geom, 'uploaded' AS source FROM uploaded_features
+            )
+            SELECT c.id, c.name, c.category, c.source,
+                   ST_Distance(c.geom::geography, o.geog) AS distance_m,
+                   ST_AsGeoJSON(c.geom)::json AS geometry
+            FROM candidates c CROSS JOIN origin o
+            WHERE c.geom IS NOT NULL
+            ORDER BY ST_Distance(c.geom::geography, o.geog) ASC
+            LIMIT 1
+        """
+        with get_connection() as conn:
+            row = conn.execute(sql, (longitude, latitude)).fetchone()
+
+        if not row:
+            return {
+                "status": "success",
+                "found": False,
+                "message": "No GIS features are available in the sample or uploaded layers.",
+                "point": {"longitude": longitude, "latitude": latitude},
+                "geojson": {"type": "FeatureCollection", "features": []}
+            }
+
+        distance_m = round(float(row["distance_m"]), 2)
+        feature = {
+            "type": "Feature",
+            "id": row["id"],
+            "geometry": row["geometry"],
+            "properties": {
+                "name": row["name"],
+                "category": row["category"],
+                "source": row["source"],
+                "distance_m": distance_m
+            }
+        }
+        return {
+            "status": "success",
+            "found": True,
+            "message": "Nearest GIS feature found successfully.",
+            "point": {"longitude": longitude, "latitude": latitude},
+            "distance_m": distance_m,
+            "feature": {
+                "id": row["id"],
+                "name": row["name"],
+                "category": row["category"],
+                "source": row["source"]
+            },
+            "geojson": {"type": "FeatureCollection", "features": [feature]}
+        }
+    except HTTPException:
+        raise
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid nearest-feature input: {exc}") from exc
+    except Exception as exc:
+        print("Nearest feature analysis error:", str(exc))
+        raise HTTPException(status_code=500, detail="Nearest Feature Analysis failed.") from exc
+
 # Cache previous place searches to avoid repeated requests.
 geocode_cache = {}
 
@@ -724,3 +942,101 @@ def search_place(q: str = Query(..., min_length=3, max_length=200)):
             status_code=500,
             detail="Place search failed."
         ) from exc
+
+
+@app.post("/api/analysis/network-route")
+async def network_route(request: Request):
+    """Return a driving route from the OpenStreetMap-based OSRM service."""
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid route request body.") from exc
+
+    try:
+        start_lon = float(payload.get("start_longitude"))
+        start_lat = float(payload.get("start_latitude"))
+        end_lon = float(payload.get("end_longitude"))
+        end_lat = float(payload.get("end_latitude"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Enter valid start and destination coordinates.")
+
+    coordinates = (start_lon, start_lat, end_lon, end_lat)
+    if not all(map(lambda value: value == value and abs(value) != float("inf"), coordinates)):
+        raise HTTPException(status_code=400, detail="Coordinates must be finite numbers.")
+    if not (-180 <= start_lon <= 180 and -180 <= end_lon <= 180 and
+            -90 <= start_lat <= 90 and -90 <= end_lat <= 90):
+        raise HTTPException(status_code=400, detail="Coordinates are outside valid longitude/latitude ranges.")
+    if abs(start_lon - end_lon) < 1e-9 and abs(start_lat - end_lat) < 1e-9:
+        raise HTTPException(status_code=400, detail="Choose two different locations for the route.")
+
+    coordinates_path = f"{start_lon},{start_lat};{end_lon},{end_lat}"
+    route_url = (
+        "https://router.project-osrm.org/route/v1/driving/"
+        + coordinates_path
+        + "?overview=full&geometries=geojson&steps=true&alternatives=false"
+    )
+    route_request = URLRequest(
+        route_url,
+        headers={"User-Agent": "WebBasedGIS/1.0 (educational GIS project)", "Accept": "application/json"}
+    )
+
+    try:
+        with urlopen(route_request, timeout=25) as response:
+            route_payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        print("OSRM HTTP error:", str(exc))
+        raise HTTPException(status_code=503, detail="The road-routing service is temporarily unavailable.") from exc
+    except (URLError, TimeoutError) as exc:
+        print("OSRM connection error:", str(exc))
+        raise HTTPException(status_code=503, detail="Could not connect to the OpenStreetMap road-routing service. Check your internet connection.") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=502, detail="The road-routing service returned an invalid response.") from exc
+
+    if route_payload.get("code") != "Ok" or not route_payload.get("routes"):
+        code = route_payload.get("code", "NoRoute")
+        message = "No drivable road route was found between these locations." if code == "NoRoute" else "A road route could not be calculated for these locations."
+        raise HTTPException(status_code=404, detail=message)
+
+    route = route_payload["routes"][0]
+    geometry = route.get("geometry")
+    if not geometry or geometry.get("type") != "LineString":
+        raise HTTPException(status_code=502, detail="The routing service did not return route geometry.")
+
+    steps = []
+    for leg in route.get("legs", []):
+        for step in leg.get("steps", []):
+            maneuver = step.get("maneuver", {})
+            instruction_parts = [maneuver.get("type", "Continue").replace("_", " ")]
+            modifier = maneuver.get("modifier")
+            if modifier:
+                instruction_parts.append(modifier)
+            name = step.get("name") or "Unnamed road"
+            steps.append({
+                "instruction": " ".join(instruction_parts).capitalize(),
+                "road": name,
+                "distance_m": round(float(step.get("distance", 0)), 1),
+                "duration_s": round(float(step.get("duration", 0)), 1)
+            })
+
+    distance_m = round(float(route.get("distance", 0)), 1)
+    duration_s = round(float(route.get("duration", 0)), 1)
+    return {
+        "status": "success",
+        "profile": "driving",
+        "distance_m": distance_m,
+        "distance_km": round(distance_m / 1000, 2),
+        "duration_s": duration_s,
+        "duration_minutes": round(duration_s / 60, 1),
+        "start": {"longitude": start_lon, "latitude": start_lat},
+        "end": {"longitude": end_lon, "latitude": end_lat},
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {"name": "OSM driving route", "distance_m": distance_m, "duration_s": duration_s},
+                "geometry": geometry
+            }]
+        },
+        "steps": steps,
+        "source": "OpenStreetMap road data via OSRM"
+    }

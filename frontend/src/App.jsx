@@ -219,6 +219,11 @@ export default function App() {
 
   // OpenStreetMap road-network routing states.
   const [networkRoute, setNetworkRoute] = useState(null);
+  const [selectedNetworkRouteIndex, setSelectedNetworkRouteIndex] = useState(0);
+  const selectedNetworkRoute = networkRoute?.routes?.[selectedNetworkRouteIndex] || networkRoute;
+  const shortestNetworkRouteIndex = networkRoute?.routes
+    ? networkRoute.routes.reduce((best, route, index, routes) => route.distance_m < routes[best].distance_m ? index : best, 0)
+    : 0;
   const [calculatingNetworkRoute, setCalculatingNetworkRoute] = useState(false);
 
   const [queryLongitude, setQueryLongitude] = useState("73.8567");
@@ -723,7 +728,8 @@ export default function App() {
     try {
       setCalculatingNetworkRoute(true);
       setNetworkRoute(null);
-      setStatus("Calculating the fastest driving route on the road network...");
+      setSelectedNetworkRouteIndex(0);
+      setStatus("Calculating available driving routes on the road network...");
       const response = await fetch(`${API}/api/analysis/network-route`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -737,7 +743,8 @@ export default function App() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || "Network Analysis failed.");
       setNetworkRoute(result);
-      setStatus(`Driving route calculated: ${result.distance_km} km, approximately ${result.duration_minutes} minutes.`);
+      setSelectedNetworkRouteIndex(0);
+      setStatus(`${result.route_count || 1} driving route option(s) found. Select a route to compare it on the map.`);
     } catch (error) {
       console.error("Network Analysis error:", error);
       setNetworkRoute(null);
@@ -749,6 +756,7 @@ export default function App() {
 
   function clearNetworkRoute() {
     setNetworkRoute(null);
+    setSelectedNetworkRouteIndex(0);
     setStatus("Network route cleared.");
   }
 
@@ -1421,17 +1429,52 @@ export default function App() {
                   <button type="button" className="clear-analysis" onClick={clearNetworkRoute} disabled={!networkRoute || calculatingNetworkRoute}>Clear Route</button>
                 </div>
                 {calculatingNetworkRoute && <p className="analysis-help">Connecting to the road-routing service...</p>}
-                {networkRoute && (
+                {networkRoute && selectedNetworkRoute && (
                   <div className="analysis-result">
-                    <strong>Driving Route Result</strong>
-                    <p><strong>Road distance:</strong> {networkRoute.distance_km} km ({Number(networkRoute.distance_m).toLocaleString()} m)</p>
-                    <p><strong>Estimated driving time:</strong> {networkRoute.duration_minutes} minutes</p>
-                    <p><strong>Routing source:</strong> {networkRoute.source}</p>
-                    {networkRoute.steps?.length > 0 && (
+                    <strong>Driving Route Comparison</strong>
+                    <p>
+                      {(networkRoute.routes || [networkRoute]).length > 1
+                        ? `${(networkRoute.routes || [networkRoute]).length} route options returned. Choose an option to display it on the map.`
+                        : "Only one route option was returned for this journey. There is no alternative route to switch to."}
+                    </p>
+                    {(networkRoute.routes || [networkRoute]).length > 1 ? (
+                      <div className="analysis-button-row route-option-list" style={{ flexWrap: "wrap", marginTop: "10px" }}>
+                        {(networkRoute.routes || [networkRoute]).map((route, index) => (
+                          <button
+                            key={`route-option-${route.route_number || index + 1}`}
+                            type="button"
+                            className={selectedNetworkRouteIndex === index ? "route-option-active" : "clear-analysis"}
+                            aria-pressed={selectedNetworkRouteIndex === index}
+                            onClick={() => setSelectedNetworkRouteIndex(index)}
+                          >
+                            {selectedNetworkRouteIndex === index ? "✓ " : ""}Route {index + 1}{index === shortestNetworkRouteIndex ? " · Shortest" : ""}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="route-single-option" aria-live="polite">
+                        <strong>✓ Route 1 · Shortest · Selected</strong>
+                        <span>This is the only route currently available from the routing service.</span>
+                      </div>
+                    )}
+                    <p><strong>Selected option:</strong> Route {selectedNetworkRoute.route_number || selectedNetworkRouteIndex + 1}</p>
+                    <p><strong>Road distance:</strong> {selectedNetworkRoute.distance_km} km ({Number(selectedNetworkRoute.distance_m).toLocaleString()} m)</p>
+                    <p><strong>Estimated driving time:</strong> {selectedNetworkRoute.duration_minutes} minutes</p>
+                    <p><strong>Routing source:</strong> {selectedNetworkRoute.source}</p>
+                    <div className="analysis-comparison" style={{ marginTop: "12px" }}>
+                      <strong>Route comparison</strong>
+                      {(networkRoute.routes || [networkRoute]).map((route, index) => (
+                        <p key={`route-summary-${route.route_number || index + 1}`}>
+                          <strong>Route {index + 1}{index === shortestNetworkRouteIndex ? " (shortest)" : ""}:</strong>{" "}
+                          {route.distance_km} km · {route.duration_minutes} min
+                        </p>
+                      ))}
+                    </div>
+                    {selectedNetworkRoute.steps?.length > 0 && (
                       <details>
-                        <summary>View turn-by-turn directions ({networkRoute.steps.length} steps)</summary>
+                        <summary>View turn-by-turn directions ({selectedNetworkRoute.steps.length} steps)</summary>
                         <ol>
-                          {networkRoute.steps.map((step, index) => (
+                          {selectedNetworkRoute.steps.map((step, index) => (
                             <li key={`${step.road}-${index}`}>
                               <strong>{step.instruction}</strong> on {step.road} — {step.distance_m >= 1000 ? `${(step.distance_m / 1000).toFixed(2)} km` : `${Math.round(step.distance_m)} m`}
                             </li>
@@ -1439,7 +1482,7 @@ export default function App() {
                         </ol>
                       </details>
                     )}
-                    <p className="analysis-help">Travel time is an estimate from the routing profile; it does not include live traffic.</p>
+                    <p className="analysis-help">The shortest label compares road distance. Estimated travel time is based on the routing profile and does not include live traffic. Alternative availability depends on the routing service and road network.</p>
                   </div>
                 )}
               </div>
@@ -1756,7 +1799,7 @@ export default function App() {
             <MapController selectedPlace={selectedPlace} />
 
             <DistanceMapController distanceData={distanceData} />
-            <RouteMapController routeData={networkRoute} />
+            <RouteMapController routeData={selectedNetworkRoute} />
 
             {/* Point A marker */}
             {validPointA && (
@@ -1948,19 +1991,19 @@ export default function App() {
             )}
 
             {/* OpenStreetMap road-network driving route */}
-            {networkRoute?.geojson && (
+            {selectedNetworkRoute?.geojson && (
               <>
                 <GeoJSON
-                  data={networkRoute.geojson}
+                  data={selectedNetworkRoute.geojson}
                   style={{ color: "#0891b2", weight: 7, opacity: 0.9 }}
                   onEachFeature={(feature, layer) => {
-                    layer.bindPopup(`Driving route: ${networkRoute.distance_km} km · approximately ${networkRoute.duration_minutes} minutes`);
+                    layer.bindPopup(`Driving route: ${selectedNetworkRoute.distance_km} km · approximately ${selectedNetworkRoute.duration_minutes} minutes`);
                   }}
                 />
-                <Marker position={[networkRoute.start.latitude, networkRoute.start.longitude]}>
+                <Marker position={[selectedNetworkRoute.start.latitude, selectedNetworkRoute.start.longitude]}>
                   <Popup><strong>Route Start (A)</strong><br />{placeAName || "Start location"}</Popup>
                 </Marker>
-                <Marker position={[networkRoute.end.latitude, networkRoute.end.longitude]}>
+                <Marker position={[selectedNetworkRoute.end.latitude, selectedNetworkRoute.end.longitude]}>
                   <Popup><strong>Route Destination (B)</strong><br />{placeBName || "Destination"}</Popup>
                 </Marker>
               </>
@@ -1993,4 +2036,3 @@ export default function App() {
     </main>
   );
 }
-g/

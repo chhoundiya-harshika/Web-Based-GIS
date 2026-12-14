@@ -946,7 +946,7 @@ def search_place(q: str = Query(..., min_length=3, max_length=200)):
 
 @app.post("/api/analysis/network-route")
 async def network_route(request: Request):
-    """Return a driving route from the OpenStreetMap-based OSRM service."""
+    """Return available alternative driving routes from the OSRM service."""
     try:
         payload = await request.json()
     except Exception as exc:
@@ -973,7 +973,7 @@ async def network_route(request: Request):
     route_url = (
         "https://router.project-osrm.org/route/v1/driving/"
         + coordinates_path
-        + "?overview=full&geometries=geojson&steps=true&alternatives=false"
+        + "?overview=full&geometries=geojson&steps=true&alternatives=true"
     )
     route_request = URLRequest(
         route_url,
@@ -997,46 +997,63 @@ async def network_route(request: Request):
         message = "No drivable road route was found between these locations." if code == "NoRoute" else "A road route could not be calculated for these locations."
         raise HTTPException(status_code=404, detail=message)
 
-    route = route_payload["routes"][0]
-    geometry = route.get("geometry")
-    if not geometry or geometry.get("type") != "LineString":
-        raise HTTPException(status_code=502, detail="The routing service did not return route geometry.")
+    route_results = []
+    for index, route in enumerate(route_payload["routes"]):
+        geometry = route.get("geometry")
+        if not geometry or geometry.get("type") != "LineString":
+            continue
 
-    steps = []
-    for leg in route.get("legs", []):
-        for step in leg.get("steps", []):
-            maneuver = step.get("maneuver", {})
-            instruction_parts = [maneuver.get("type", "Continue").replace("_", " ")]
-            modifier = maneuver.get("modifier")
-            if modifier:
-                instruction_parts.append(modifier)
-            name = step.get("name") or "Unnamed road"
-            steps.append({
-                "instruction": " ".join(instruction_parts).capitalize(),
-                "road": name,
-                "distance_m": round(float(step.get("distance", 0)), 1),
-                "duration_s": round(float(step.get("duration", 0)), 1)
-            })
+        steps = []
+        for leg in route.get("legs", []):
+            for step in leg.get("steps", []):
+                maneuver = step.get("maneuver", {})
+                instruction_parts = [maneuver.get("type", "Continue").replace("_", " ")]
+                modifier = maneuver.get("modifier")
+                if modifier:
+                    instruction_parts.append(modifier)
+                steps.append({
+                    "instruction": " ".join(instruction_parts).capitalize(),
+                    "road": step.get("name") or "Unnamed road",
+                    "distance_m": round(float(step.get("distance", 0)), 1),
+                    "duration_s": round(float(step.get("duration", 0)), 1)
+                })
 
-    distance_m = round(float(route.get("distance", 0)), 1)
-    duration_s = round(float(route.get("duration", 0)), 1)
+        distance_m = round(float(route.get("distance", 0)), 1)
+        duration_s = round(float(route.get("duration", 0)), 1)
+        route_results.append({
+            "route_number": index + 1,
+            "distance_m": distance_m,
+            "distance_km": round(distance_m / 1000, 2),
+            "duration_s": duration_s,
+            "duration_minutes": round(duration_s / 60, 1),
+            "start": {"longitude": start_lon, "latitude": start_lat},
+            "end": {"longitude": end_lon, "latitude": end_lat},
+            "geojson": {
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "properties": {
+                        "name": f"OSM driving route {index + 1}",
+                        "distance_m": distance_m,
+                        "duration_s": duration_s
+                    },
+                    "geometry": geometry
+                }]
+            },
+            "steps": steps,
+            "source": "OpenStreetMap road data via OSRM"
+        })
+
+    if not route_results:
+        raise HTTPException(status_code=502, detail="The routing service did not return usable route geometry.")
+
+    # Preserve the original response fields so existing clients remain compatible.
     return {
         "status": "success",
         "profile": "driving",
-        "distance_m": distance_m,
-        "distance_km": round(distance_m / 1000, 2),
-        "duration_s": duration_s,
-        "duration_minutes": round(duration_s / 60, 1),
-        "start": {"longitude": start_lon, "latitude": start_lat},
-        "end": {"longitude": end_lon, "latitude": end_lat},
-        "geojson": {
-            "type": "FeatureCollection",
-            "features": [{
-                "type": "Feature",
-                "properties": {"name": "OSM driving route", "distance_m": distance_m, "duration_s": duration_s},
-                "geometry": geometry
-            }]
-        },
-        "steps": steps,
-        "source": "OpenStreetMap road data via OSRM"
+        **route_results[0],
+        "routes": route_results,
+        "route_count": len(route_results),
+        "recommended_route_number": min(route_results, key=lambda item: item["distance_m"])["route_number"]
     }
+

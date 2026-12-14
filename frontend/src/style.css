@@ -676,3 +676,37 @@ footer {
   font-size: 12px;
   font-weight: 600;
 }
+
+/* Network route comparison selection states */
+.route-option-list button {
+  cursor: pointer;
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+
+.route-option-list button:hover {
+  filter: brightness(0.96);
+}
+
+.route-option-list button:focus-visible {
+  outline: 3px solid #84adff;
+  outline-offset: 2px;
+}
+
+.route-option-list button.route-option-active {
+  background: #155eef;
+  color: #fff;
+}
+
+.route-single-option {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid #b2ddff;
+  border-radius: 8px;
+  background: #eff8ff;
+  color: #1849a9;
+  font-size: 12px;
+  line-height: 1.45;
+}

@@ -6,6 +6,7 @@ import {
   MapContainer,
   TileLayer,
   GeoJSON,
+  CircleMarker,
   Polygon,
   Marker,
   Popup,
@@ -181,6 +182,7 @@ export default function App() {
 
   const [showSample, setShowSample] = useState(true);
   const [showUploaded, setShowUploaded] = useState(true);
+  const [showHeatmap, setShowHeatmap] = useState(false);
 
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -617,6 +619,53 @@ export default function App() {
     } finally {
       setCalculatingArea(false);
     }
+  }
+
+
+  // Export the most recently calculated area polygon as a GeoJSON file.
+  function exportAreaGeoJSON() {
+    const sourceFeatures = areaData?.features;
+
+    if (!Array.isArray(sourceFeatures) || sourceFeatures.length === 0) {
+      setStatus("Draw a polygon and calculate its area before exporting.");
+      return;
+    }
+
+    const exportedGeoJSON = {
+      type: "FeatureCollection",
+      name: "Web_GIS_Area_Analysis",
+      metadata: {
+        analysis: "Area Calculation",
+        exported_at: new Date().toISOString(),
+        coordinate_reference_system: "WGS 84 (EPSG:4326)"
+      },
+      features: sourceFeatures.map((feature, index) => ({
+        type: "Feature",
+        id: feature.id ?? `area-${index + 1}`,
+        geometry: feature.geometry,
+        properties: {
+          ...(feature.properties || {}),
+          analysis: "Area Calculation",
+          area_m2: Number(feature.properties?.area_m2 ?? 0),
+          area_hectares: Number(feature.properties?.area_m2 ?? 0) / 10000,
+          area_km2: Number(feature.properties?.area_m2 ?? 0) / 1000000,
+          area_unit: "square metres"
+        }
+      }))
+    };
+
+    const fileBlob = new Blob([JSON.stringify(exportedGeoJSON, null, 2)], {
+      type: "application/geo+json;charset=utf-8"
+    });
+    const downloadUrl = URL.createObjectURL(fileBlob);
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = "web-gis-area-analysis.geojson";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+    setStatus("Calculated area polygon exported as GeoJSON.");
   }
 
   async function runIntersectionQuery() {
@@ -1229,6 +1278,26 @@ export default function App() {
     };
   }, [data, showSample, showUploaded]);
 
+  // Prepare point locations for the heatmap overlay. Overlapping translucent
+  // circles make areas with more nearby points appear more intense.
+  const heatmapPoints = useMemo(() => {
+    return (visibleFeatures?.features ?? [])
+      .filter((feature) =>
+        feature.geometry?.type === "Point" &&
+        Array.isArray(feature.geometry.coordinates) &&
+        feature.geometry.coordinates.length >= 2
+      )
+      .map((feature, index) => ({
+        id: feature.id ?? `${feature.properties?.name ?? "point"}-${index}`,
+        longitude: Number(feature.geometry.coordinates[0]),
+        latitude: Number(feature.geometry.coordinates[1])
+      }))
+      .filter((point) =>
+        Number.isFinite(point.longitude) &&
+        Number.isFinite(point.latitude)
+      );
+  }, [visibleFeatures]);
+
   const sampleLayer = layers.find(
     (layer) => layer.id === "sample-points"
   );
@@ -1315,6 +1384,23 @@ export default function App() {
                   </small>
                 </span>
               </label>
+            </div>
+
+            <div className="layer-card">
+              <label className="layer-toggle">
+                <input
+                  type="checkbox"
+                  checked={showHeatmap}
+                  onChange={(event) => setShowHeatmap(event.target.checked)}
+                />
+                <span>
+                  <strong>Heatmap Analysis</strong>
+                  <small>{heatmapPoints.length} point features · density overlay</small>
+                </span>
+              </label>
+              <p className="muted">
+                Overlapping heat spots highlight areas with more geographic points.
+              </p>
             </div>
 
             {/* Buffer Analysis */}
@@ -1424,6 +1510,18 @@ export default function App() {
                     <p>{areaResult.squareMetres} m²</p>
                     <p>{areaResult.hectares} hectares</p>
                     <p>{areaResult.squareKilometres} km²</p>
+                    <button
+                      type="button"
+                      onClick={exportAreaGeoJSON}
+                      disabled={!areaData?.features?.length}
+                    >
+                      Download Area as GeoJSON
+                    </button>
+                    <p className="analysis-help">
+                      Save the drawn polygon and its area measurements as a GeoJSON file.
+                      You can open it in QGIS, ArcGIS, or another GIS application.
+                      Downloading is optional; your result remains visible on this map.
+                    </p>
                   </div>
                 )}
               </div>
@@ -1954,6 +2052,21 @@ export default function App() {
                 </Popup>
               </Marker>
             )}
+
+            {/* Heatmap overlay: translucent circles build up in dense areas. */}
+            {showHeatmap && heatmapPoints.map((point) => (
+              <CircleMarker
+                key={`heat-${point.id}`}
+                center={[point.latitude, point.longitude]}
+                radius={22}
+                pathOptions={{
+                  stroke: false,
+                  fillColor: "#ef4444",
+                  fillOpacity: 0.18
+                }}
+                interactive={false}
+              />
+            ))}
 
             {/* Existing geographic features */}
             {visibleFeatures && (

@@ -490,6 +490,53 @@ export default function App() {
     }
   }
 
+  // Export the most recently generated buffer as a standard GeoJSON file.
+  function exportBufferGeoJSON() {
+    if (
+      !bufferData ||
+      bufferData.type !== "FeatureCollection" ||
+      !Array.isArray(bufferData.features) ||
+      bufferData.features.length === 0
+    ) {
+      setStatus("Generate a buffer before exporting it.");
+      return;
+    }
+
+    const exportedGeoJSON = {
+      type: "FeatureCollection",
+      name: "Web_GIS_Buffer_Analysis",
+      metadata: {
+        analysis: "Buffer Analysis",
+        center: { longitude: Number(longitude), latitude: Number(latitude) },
+        distance_m: Number(distance),
+        exported_at: new Date().toISOString()
+      },
+      features: bufferData.features.map((feature) => ({
+        ...feature,
+        properties: {
+          ...(feature.properties || {}),
+          analysis: "Buffer Analysis",
+          center_longitude: Number(longitude),
+          center_latitude: Number(latitude),
+          buffer_distance_m: Number(distance)
+        }
+      }))
+    };
+
+    const fileBlob = new Blob([JSON.stringify(exportedGeoJSON, null, 2)], {
+      type: "application/geo+json;charset=utf-8"
+    });
+    const downloadUrl = URL.createObjectURL(fileBlob);
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = `web-gis-buffer-${Number(distance)}m.geojson`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(downloadUrl);
+    setStatus(`Buffer (${Number(distance)} metres) exported as GeoJSON.`);
+  }
+
   // Clear buffer.
   function clearBuffer() {
     setBufferData(null);
@@ -758,6 +805,58 @@ export default function App() {
     setNetworkRoute(null);
     setSelectedNetworkRouteIndex(0);
     setStatus("Network route cleared.");
+  }
+
+  // Export the currently selected road route as a standard GeoJSON file.
+  function exportSelectedNetworkRoute() {
+    const sourceFeatures = selectedNetworkRoute?.geojson?.features;
+    if (!Array.isArray(sourceFeatures) || sourceFeatures.length === 0) {
+      setStatus("Calculate a driving route before exporting it.");
+      return;
+    }
+
+    const exportedGeoJSON = {
+      type: "FeatureCollection",
+      name: `Web_GIS_Driving_Route_${selectedNetworkRoute.route_number || selectedNetworkRouteIndex + 1}`,
+      metadata: {
+        analysis: "Network Analysis - Driving Route",
+        route_number: selectedNetworkRoute.route_number || selectedNetworkRouteIndex + 1,
+        distance_m: selectedNetworkRoute.distance_m,
+        distance_km: selectedNetworkRoute.distance_km,
+        estimated_driving_time_minutes: selectedNetworkRoute.duration_minutes,
+        routing_source: selectedNetworkRoute.source,
+        profile: "driving",
+        start: selectedNetworkRoute.start,
+        end: selectedNetworkRoute.end,
+        exported_at: new Date().toISOString()
+      },
+      features: sourceFeatures.map((feature) => ({
+        ...feature,
+        properties: {
+          ...(feature.properties || {}),
+          analysis: "Network Analysis - Driving Route",
+          route_number: selectedNetworkRoute.route_number || selectedNetworkRouteIndex + 1,
+          distance_m: selectedNetworkRoute.distance_m,
+          distance_km: selectedNetworkRoute.distance_km,
+          duration_s: selectedNetworkRoute.duration_s,
+          duration_minutes: selectedNetworkRoute.duration_minutes,
+          routing_source: selectedNetworkRoute.source
+        }
+      }))
+    };
+
+    const fileBlob = new Blob([JSON.stringify(exportedGeoJSON, null, 2)], {
+      type: "application/geo+json;charset=utf-8"
+    });
+    const downloadUrl = URL.createObjectURL(fileBlob);
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = `web-gis-driving-route-${selectedNetworkRoute.route_number || selectedNetworkRouteIndex + 1}.geojson`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(downloadUrl);
+    setStatus(`Route ${selectedNetworkRoute.route_number || selectedNetworkRouteIndex + 1} exported as GeoJSON.`);
   }
 
   async function runSpatialQuery() {
@@ -1276,6 +1375,13 @@ export default function App() {
                 </button>
 
                 <button
+                  onClick={exportBufferGeoJSON}
+                  disabled={!bufferData || generatingBuffer}
+                >
+                  Download Buffer as GeoJSON
+                </button>
+
+                <button
                   className="clear-buffer"
                   onClick={clearBuffer}
                   disabled={!bufferData || generatingBuffer}
@@ -1470,6 +1576,14 @@ export default function App() {
                         </p>
                       ))}
                     </div>
+                    <button
+                      type="button"
+                      className="export-route-button"
+                      onClick={exportSelectedNetworkRoute}
+                      disabled={!selectedNetworkRoute?.geojson?.features?.length}
+                    >
+                      Download Selected Route as GeoJSON
+                    </button>
                     {selectedNetworkRoute.steps?.length > 0 && (
                       <details>
                         <summary>View turn-by-turn directions ({selectedNetworkRoute.steps.length} steps)</summary>

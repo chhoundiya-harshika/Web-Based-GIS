@@ -183,6 +183,9 @@ export default function App() {
   const [showSample, setShowSample] = useState(true);
   const [showUploaded, setShowUploaded] = useState(true);
   const [showHeatmap, setShowHeatmap] = useState(false);
+  const [showThematic, setShowThematic] = useState(false);
+  const [showChoropleth, setShowChoropleth] = useState(false);
+  const [choroplethField, setChoroplethField] = useState("");
 
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -1298,6 +1301,96 @@ export default function App() {
       );
   }, [visibleFeatures]);
 
+  // Assign a stable colour to each category for thematic mapping.
+  const thematicPalette = [
+    "#2563eb", "#dc2626", "#16a34a", "#9333ea", "#ea580c",
+    "#0891b2", "#be185d", "#65a30d", "#4f46e5", "#a16207",
+    "#0f766e", "#c026d3"
+  ];
+
+  const thematicCategories = useMemo(() => {
+    const values = (visibleFeatures?.features ?? [])
+      .map((feature) => String(feature.properties?.category ?? "").trim())
+      .filter(Boolean);
+    return [...new Set(values)].sort((a, b) => a.localeCompare(b));
+  }, [visibleFeatures]);
+
+  const thematicColorByCategory = useMemo(() => {
+    return Object.fromEntries(
+      thematicCategories.map((category, index) => [
+        category,
+        thematicPalette[index % thematicPalette.length]
+      ])
+    );
+  }, [thematicCategories]);
+
+  const getThematicColor = (feature) => {
+    const category = String(feature.properties?.category ?? "").trim();
+    return thematicColorByCategory[category] || "#64748b";
+  };
+
+
+  // Choropleth mapping uses numeric attributes on polygon features only.
+  // This keeps point layers and non-numeric properties out of regional shading.
+  const choroplethPolygonFeatures = useMemo(() => {
+    return (visibleFeatures?.features ?? []).filter((feature) =>
+      ["Polygon", "MultiPolygon"].includes(feature.geometry?.type)
+    );
+  }, [visibleFeatures]);
+
+  const choroplethFields = useMemo(() => {
+    const keys = new Set();
+    choroplethPolygonFeatures.forEach((feature) => {
+      Object.entries(feature.properties ?? {}).forEach(([key, value]) => {
+        if (typeof value === "number" && Number.isFinite(value)) keys.add(key);
+      });
+    });
+    return [...keys].sort((a, b) => a.localeCompare(b));
+  }, [choroplethPolygonFeatures]);
+
+  useEffect(() => {
+    if (!choroplethFields.length) {
+      if (choroplethField) setChoroplethField("");
+      return;
+    }
+    if (!choroplethFields.includes(choroplethField)) {
+      setChoroplethField(choroplethFields[0]);
+    }
+  }, [choroplethFields, choroplethField]);
+
+  const choroplethClasses = useMemo(() => {
+    const palette = ["#eff6ff", "#bfdbfe", "#60a5fa", "#2563eb", "#1e3a8a"];
+    const values = choroplethPolygonFeatures
+      .map((feature) => Number(feature.properties?.[choroplethField]))
+      .filter((value) => Number.isFinite(value))
+      .sort((a, b) => a - b);
+    if (!values.length || !choroplethField) return [];
+    const min = values[0];
+    const max = values[values.length - 1];
+    if (min === max) {
+      return [{ min, max, color: palette[2], label: String(min) }];
+    }
+    const count = Math.min(5, values.length);
+    const breaks = Array.from({ length: count + 1 }, (_, index) =>
+      min + ((max - min) * index) / count
+    );
+    return palette.slice(0, count).map((color, index) => ({
+      min: breaks[index],
+      max: breaks[index + 1],
+      color,
+      label: `${breaks[index].toLocaleString(undefined, { maximumFractionDigits: 2 })} – ${breaks[index + 1].toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+    }));
+  }, [choroplethPolygonFeatures, choroplethField]);
+
+  const getChoroplethColor = (feature) => {
+    const value = Number(feature.properties?.[choroplethField]);
+    if (!Number.isFinite(value) || !choroplethClasses.length) return "#cbd5e1";
+    const matchingClass = choroplethClasses.find((item, index) =>
+      value >= item.min && (value < item.max || index === choroplethClasses.length - 1)
+    );
+    return matchingClass?.color ?? "#cbd5e1";
+  };
+
   const sampleLayer = layers.find(
     (layer) => layer.id === "sample-points"
   );
@@ -1401,6 +1494,91 @@ export default function App() {
               <p className="muted">
                 Overlapping heat spots highlight areas with more geographic points.
               </p>
+            </div>
+
+            <div className="layer-card">
+              <label className="layer-toggle">
+                <input
+                  type="checkbox"
+                  checked={showThematic}
+                  onChange={(event) => setShowThematic(event.target.checked)}
+                />
+                <span>
+                  <strong>Thematic Mapping</strong>
+                  <small>{thematicCategories.length} categories · category-based colours</small>
+                </span>
+              </label>
+              <p className="muted">
+                Features are coloured according to their category attribute. Turn this off to restore the original layer colours.
+              </p>
+              {showThematic && (
+                <div className="thematic-legend">
+                  {thematicCategories.length > 0 ? thematicCategories.map((category) => (
+                    <div className="thematic-legend-item" key={category}>
+                      <span
+                        className="thematic-legend-swatch"
+                        style={{ backgroundColor: thematicColorByCategory[category] }}
+                      />
+                      <span>{category}</span>
+                    </div>
+                  )) : (
+                    <small className="muted">No category values found in the visible features.</small>
+                  )}
+                  {(visibleFeatures?.features ?? []).some((feature) => !String(feature.properties?.category ?? "").trim()) && (
+                    <div className="thematic-legend-item">
+                      <span className="thematic-legend-swatch" style={{ backgroundColor: "#64748b" }} />
+                      <span>Uncategorised</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Choropleth Mapping */}
+            <div className="layer-card choropleth-card">
+              <label className="layer-toggle">
+                <input
+                  type="checkbox"
+                  checked={showChoropleth}
+                  onChange={(event) => setShowChoropleth(event.target.checked)}
+                  disabled={choroplethFields.length === 0}
+                />
+                <span>
+                  <strong>Choropleth Mapping</strong>
+                  <small>{choroplethPolygonFeatures.length} polygon features · numeric shading</small>
+                </span>
+              </label>
+              <p className="muted">
+                Shade polygon regions according to a numeric attribute, such as population, area, or score.
+              </p>
+              {choroplethFields.length > 0 ? (
+                <>
+                  <label className="choropleth-field-label" htmlFor="choropleth-field">Numeric attribute</label>
+                  <select
+                    id="choropleth-field"
+                    value={choroplethField}
+                    onChange={(event) => setChoroplethField(event.target.value)}
+                  >
+                    {choroplethFields.map((field) => (
+                      <option key={field} value={field}>{field}</option>
+                    ))}
+                  </select>
+                  {showChoropleth && (
+                    <div className="choropleth-legend">
+                      <strong>{choroplethField} ranges</strong>
+                      {choroplethClasses.map((item, index) => (
+                        <div className="choropleth-legend-item" key={`${item.min}-${item.max}-${index}`}>
+                          <span className="choropleth-legend-swatch" style={{ backgroundColor: item.color }} />
+                          <span>{item.label}</span>
+                        </div>
+                      ))}
+                      <small className="muted">Polygons without a numeric value are shown in grey.</small>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <small className="muted">Upload a GeoJSON containing Polygon or MultiPolygon features with at least one numeric property to use this layer.</small>
+              )}
             </div>
 
             {/* Buffer Analysis */}
@@ -2075,12 +2253,14 @@ export default function App() {
                 pointToLayer={(feature, latlng) =>
                   L.circleMarker(latlng, {
                     radius: 8,
-                    color:
-                      feature.properties?.source === "uploaded"
+                    color: showThematic
+                      ? getThematicColor(feature)
+                      : feature.properties?.source === "uploaded"
                         ? "#15803d"
                         : "#155eef",
-                    fillColor:
-                      feature.properties?.source === "uploaded"
+                    fillColor: showThematic
+                      ? getThematicColor(feature)
+                      : feature.properties?.source === "uploaded"
                         ? "#4ade80"
                         : "#528bff",
                     fillOpacity: 0.9,
@@ -2108,11 +2288,24 @@ export default function App() {
 
                   layer.bindPopup(content);
                 }}
-                style={{
-                  color: "#155eef",
-                  weight: 3,
-                  fillColor: "#528bff",
-                  fillOpacity: 0.3
+                style={(feature) => {
+                  const isPolygon = ["Polygon", "MultiPolygon"].includes(feature.geometry?.type);
+                  const choroplethActive = showChoropleth && isPolygon && choroplethField;
+                  const featureColor = choroplethActive
+                    ? getChoroplethColor(feature)
+                    : showThematic
+                      ? getThematicColor(feature)
+                      : "#155eef";
+                  return {
+                    color: featureColor,
+                    weight: 3,
+                    fillColor: choroplethActive
+                      ? featureColor
+                      : showThematic
+                        ? featureColor
+                        : "#528bff",
+                    fillOpacity: choroplethActive ? 0.72 : 0.3
+                  };
                 }}
               />
             )}

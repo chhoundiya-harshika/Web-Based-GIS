@@ -800,3 +800,62 @@ footer {
   border: 1px solid #94a3b8;
   border-radius: 3px;
 }
+
+
+/* =====================================
+   ATTRIBUTE FILTERING
+===================================== */
+
+.attribute-filter-card > p {
+  margin: 9px 0 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.attribute-filter-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.attribute-filter-controls label {
+  margin-top: 5px;
+  color: #344054;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.attribute-filter-controls select,
+.attribute-filter-controls input {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 7px;
+  background: #fff;
+  color: #172033;
+  font: inherit;
+  font-size: 12px;
+}
+
+.attribute-filter-controls .secondary-action {
+  width: 100%;
+  margin-top: 6px;
+  padding: 9px 10px;
+  border: 1px solid #d0d5dd;
+  background: #f8fafc;
+  color: #344054;
+}
+
+.attribute-filter-controls .secondary-action:hover {
+  background: #eef2f6;
+}
+
+.attribute-filter-empty {
+  display: block;
+  margin-top: 9px;
+  color: #b42318;
+  font-size: 12px;
+  line-height: 1.4;
+}

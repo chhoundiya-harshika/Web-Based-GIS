@@ -40,8 +40,16 @@ def create_uploaded_features_table():
                 id SERIAL PRIMARY KEY,
                 name TEXT,
                 category TEXT,
+                properties JSONB NOT NULL DEFAULT '{}'::jsonb,
                 geom geometry(Geometry, 4326) NOT NULL
             )
+        """)
+        # Upgrade databases created by earlier project versions without
+        # deleting existing uploaded features.
+        conn.execute("""
+            ALTER TABLE uploaded_features
+            ADD COLUMN IF NOT EXISTS properties JSONB
+            NOT NULL DEFAULT '{}'::jsonb
         """)
         conn.execute("""
             CREATE INDEX IF NOT EXISTS
@@ -129,7 +137,7 @@ def get_features(
         ) from exc
 
     sql = """
-        SELECT id, name, category,
+        SELECT id, name, category, '{}'::jsonb AS properties,
                ST_AsGeoJSON(geom)::json AS geometry,
                'sample' AS source
         FROM gis_features
@@ -137,7 +145,7 @@ def get_features(
 
         UNION ALL
 
-        SELECT id, name, category,
+        SELECT id, name, category, properties,
                ST_AsGeoJSON(geom)::json AS geometry,
                'uploaded' AS source
         FROM uploaded_features
@@ -162,6 +170,7 @@ def get_features(
                     "id": row["id"],
                     "geometry": row["geometry"],
                     "properties": {
+                        **(row.get("properties") or {}),
                         "name": row["name"],
                         "category": row["category"],
                         "source": row["source"]
@@ -264,10 +273,12 @@ async def upload_geojson(request: Request):
 
                 conn.execute(
                     """
-                    INSERT INTO uploaded_features (name, category, geom)
+                    INSERT INTO uploaded_features
+                        (name, category, properties, geom)
                     VALUES (
                         %s,
                         %s,
+                        %s::jsonb,
                         ST_SetSRID(
                             ST_GeomFromGeoJSON(%s),
                             4326
@@ -277,6 +288,7 @@ async def upload_geojson(request: Request):
                     (
                         name,
                         category,
+                        json.dumps(properties),
                         json.dumps(geometry)
                     )
                 )

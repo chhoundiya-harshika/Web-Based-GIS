@@ -187,6 +187,12 @@ export default function App() {
   const [showChoropleth, setShowChoropleth] = useState(false);
   const [choroplethField, setChoroplethField] = useState("");
 
+  // Attribute filtering controls.
+  const [attributeFilterEnabled, setAttributeFilterEnabled] = useState(false);
+  const [attributeFilterField, setAttributeFilterField] = useState("");
+  const [attributeFilterOperator, setAttributeFilterOperator] = useState("contains");
+  const [attributeFilterValue, setAttributeFilterValue] = useState("");
+
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -1267,7 +1273,7 @@ export default function App() {
   // Keep the GeoJSON object stable while unrelated controls (such as area
   // drawing) update. Rebuilding it on every click makes Leaflet reprocess the
   // complete feature collection and can make drawing feel unresponsive.
-  const visibleFeatures = useMemo(() => {
+  const baseVisibleFeatures = useMemo(() => {
     if (!data) return null;
 
     return {
@@ -1280,6 +1286,75 @@ export default function App() {
       })
     };
   }, [data, showSample, showUploaded]);
+
+  // Offer filterable attributes found in the currently enabled layers.
+  const attributeFilterFields = useMemo(() => {
+    const keys = new Set();
+    (baseVisibleFeatures?.features ?? []).forEach((feature) => {
+      Object.entries(feature.properties ?? {}).forEach(([key, value]) => {
+        if (key !== "source" && value !== null && ["string", "number", "boolean"].includes(typeof value)) {
+          keys.add(key);
+        }
+      });
+    });
+    return [...keys].sort((a, b) => a.localeCompare(b));
+  }, [baseVisibleFeatures]);
+
+  const attributeFilterIsNumeric = useMemo(() => {
+    if (!attributeFilterField) return false;
+    const values = (baseVisibleFeatures?.features ?? [])
+      .map((feature) => feature.properties?.[attributeFilterField])
+      .filter((value) => value !== null && value !== undefined);
+    return values.length > 0 && values.every((value) =>
+      typeof value === "number" && Number.isFinite(value)
+    );
+  }, [baseVisibleFeatures, attributeFilterField]);
+
+  useEffect(() => {
+    if (!attributeFilterFields.length) {
+      if (attributeFilterField) setAttributeFilterField("");
+      return;
+    }
+    if (!attributeFilterFields.includes(attributeFilterField)) {
+      setAttributeFilterField(attributeFilterFields[0]);
+    }
+  }, [attributeFilterFields, attributeFilterField]);
+
+  // Apply the selected attribute condition to the map's feature collection.
+  const visibleFeatures = useMemo(() => {
+    if (!baseVisibleFeatures) return null;
+    const query = attributeFilterValue.trim();
+    if (!attributeFilterEnabled || !attributeFilterField || !query) return baseVisibleFeatures;
+
+    const numericQuery = Number(query);
+    return {
+      ...baseVisibleFeatures,
+      features: baseVisibleFeatures.features.filter((feature) => {
+        const rawValue = feature.properties?.[attributeFilterField];
+        if (rawValue === null || rawValue === undefined) return false;
+
+        if (attributeFilterIsNumeric) {
+          const value = Number(rawValue);
+          if (!Number.isFinite(value) || !Number.isFinite(numericQuery)) return false;
+          switch (attributeFilterOperator) {
+            case "equals": return value === numericQuery;
+            case "not-equals": return value !== numericQuery;
+            case "greater": return value > numericQuery;
+            case "greater-equal": return value >= numericQuery;
+            case "less": return value < numericQuery;
+            case "less-equal": return value <= numericQuery;
+            default: return value === numericQuery;
+          }
+        }
+
+        const value = String(rawValue).toLowerCase();
+        const comparison = query.toLowerCase();
+        if (attributeFilterOperator === "equals") return value === comparison;
+        if (attributeFilterOperator === "not-equals") return value !== comparison;
+        return value.includes(comparison);
+      })
+    };
+  }, [baseVisibleFeatures, attributeFilterEnabled, attributeFilterField, attributeFilterOperator, attributeFilterValue, attributeFilterIsNumeric]);
 
   // Prepare point locations for the heatmap overlay. Overlapping translucent
   // circles make areas with more nearby points appear more intense.
@@ -1578,6 +1653,84 @@ export default function App() {
                 </>
               ) : (
                 <small className="muted">Upload a GeoJSON containing Polygon or MultiPolygon features with at least one numeric property to use this layer.</small>
+              )}
+            </div>
+
+            {/* Attribute Filtering */}
+            <div className="layer-card attribute-filter-card">
+              <label className="layer-toggle">
+                <input
+                  type="checkbox"
+                  checked={attributeFilterEnabled}
+                  onChange={(event) => setAttributeFilterEnabled(event.target.checked)}
+                  disabled={attributeFilterFields.length === 0}
+                />
+                <span>
+                  <strong>Attribute Filtering</strong>
+                  <small>{visibleFeatures?.features?.length ?? 0} of {baseVisibleFeatures?.features?.length ?? 0} features shown</small>
+                </span>
+              </label>
+              <p className="muted">
+                Show only map features that match an attribute value or numeric condition.
+              </p>
+              {attributeFilterFields.length > 0 ? (
+                <div className="attribute-filter-controls">
+                  <label htmlFor="attribute-filter-field">Attribute</label>
+                  <select
+                    id="attribute-filter-field"
+                    value={attributeFilterField}
+                    onChange={(event) => setAttributeFilterField(event.target.value)}
+                  >
+                    {attributeFilterFields.map((field) => (
+                      <option key={field} value={field}>{field}</option>
+                    ))}
+                  </select>
+
+                  <label htmlFor="attribute-filter-operator">Condition</label>
+                  <select
+                    id="attribute-filter-operator"
+                    value={attributeFilterOperator}
+                    onChange={(event) => setAttributeFilterOperator(event.target.value)}
+                  >
+                    {!attributeFilterIsNumeric && <option value="contains">Contains</option>}
+                    <option value="equals">Equals</option>
+                    <option value="not-equals">Does not equal</option>
+                    {attributeFilterIsNumeric && (
+                      <>
+                        <option value="greater">Greater than</option>
+                        <option value="greater-equal">Greater than or equal to</option>
+                        <option value="less">Less than</option>
+                        <option value="less-equal">Less than or equal to</option>
+                      </>
+                    )}
+                  </select>
+
+                  <label htmlFor="attribute-filter-value">Value</label>
+                  <input
+                    id="attribute-filter-value"
+                    type={attributeFilterIsNumeric ? "number" : "text"}
+                    step={attributeFilterIsNumeric ? "any" : undefined}
+                    value={attributeFilterValue}
+                    onChange={(event) => setAttributeFilterValue(event.target.value)}
+                    placeholder={attributeFilterIsNumeric ? "Enter a number" : "Enter text"}
+                  />
+                  <button
+                    type="button"
+                    className="secondary-action"
+                    onClick={() => {
+                      setAttributeFilterEnabled(false);
+                      setAttributeFilterValue("");
+                      setAttributeFilterOperator(attributeFilterIsNumeric ? "greater" : "contains");
+                    }}
+                  >
+                    Clear Filter
+                  </button>
+                </div>
+              ) : (
+                <small className="muted">Enable a layer containing feature attributes to configure a filter.</small>
+              )}
+              {attributeFilterEnabled && attributeFilterValue.trim() && visibleFeatures?.features?.length === 0 && (
+                <small className="attribute-filter-empty">No features match this filter. Try another value.</small>
               )}
             </div>
 

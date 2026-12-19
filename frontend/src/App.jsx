@@ -1287,6 +1287,73 @@ export default function App() {
     };
   }, [data, showSample, showUploaded]);
 
+  // Export the features currently displayed after layer and attribute filters.
+  function exportMapDataCSV() {
+    const features = visibleFeatures?.features ?? [];
+    if (!features.length) {
+      setStatus("There are no visible map features to export.");
+      return;
+    }
+
+    const propertyKeys = [...new Set(features.flatMap((feature) =>
+      Object.keys(feature.properties ?? {})
+    ))];
+    const headers = ["geometry_type", ...propertyKeys, "coordinates"];
+    const escapeCSV = (value) => {
+      const text = value === null || value === undefined
+        ? ""
+        : typeof value === "object" ? JSON.stringify(value) : String(value);
+      return `"${text.replace(/"/g, '""')}"`;
+    };
+
+    const rows = features.map((feature) => {
+      const properties = feature.properties ?? {};
+      return [
+        feature.geometry?.type ?? "",
+        ...propertyKeys.map((key) => properties[key]),
+        feature.geometry?.coordinates ?? ""
+      ].map(escapeCSV).join(",");
+    });
+    const csv = [headers.map(escapeCSV).join(","), ...rows].join("\r\n");
+    const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `web-gis-map-data-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setStatus(`${features.length} visible map feature(s) exported as CSV.`);
+  }
+
+  // Dashboard statistics are calculated from features currently loaded in the map
+  // and enabled in Layer Management.
+  const dashboardStats = useMemo(() => {
+    const features = baseVisibleFeatures?.features ?? [];
+    const geometryCounts = { points: 0, lines: 0, polygons: 0, other: 0 };
+    const categoryCounts = {};
+
+    features.forEach((feature) => {
+      const type = feature.geometry?.type ?? "";
+      if (type === "Point" || type === "MultiPoint") geometryCounts.points += 1;
+      else if (type === "LineString" || type === "MultiLineString") geometryCounts.lines += 1;
+      else if (type === "Polygon" || type === "MultiPolygon") geometryCounts.polygons += 1;
+      else geometryCounts.other += 1;
+
+      const category = String(feature.properties?.category ?? "Uncategorized").trim() || "Uncategorized";
+      categoryCounts[category] = (categoryCounts[category] ?? 0) + 1;
+    });
+
+    return {
+      total: features.length,
+      sample: features.filter((feature) => feature.properties?.source === "sample").length,
+      uploaded: features.filter((feature) => feature.properties?.source === "uploaded").length,
+      ...geometryCounts,
+      categories: Object.entries(categoryCounts).sort((a, b) => b[1] - a[1]).slice(0, 5)
+    };
+  }, [baseVisibleFeatures]);
+
   // Offer filterable attributes found in the currently enabled layers.
   const attributeFilterFields = useMemo(() => {
     const keys = new Set();
@@ -1732,6 +1799,59 @@ export default function App() {
               {attributeFilterEnabled && attributeFilterValue.trim() && visibleFeatures?.features?.length === 0 && (
                 <small className="attribute-filter-empty">No features match this filter. Try another value.</small>
               )}
+            </div>
+
+            {/* GIS Dashboard and Statistics */}
+            <div className="dashboard-section">
+              <h3>GIS Dashboard &amp; Statistics</h3>
+              <p className="dashboard-note">
+                Summary of geographic features currently loaded in the map and enabled layers.
+              </p>
+              <button
+                type="button"
+                className="dashboard-export-button"
+                onClick={exportMapDataCSV}
+                disabled={!visibleFeatures?.features?.length}
+              >
+                Export Visible Map Data (CSV)
+              </button>
+              <div className="dashboard-stat-grid">
+                <div className="dashboard-stat-card dashboard-stat-total">
+                  <span>Total Features</span>
+                  <strong>{dashboardStats.total}</strong>
+                </div>
+                <div className="dashboard-stat-card">
+                  <span>Sample Features</span>
+                  <strong>{dashboardStats.sample}</strong>
+                </div>
+                <div className="dashboard-stat-card">
+                  <span>Uploaded Features</span>
+                  <strong>{dashboardStats.uploaded}</strong>
+                </div>
+                <div className="dashboard-stat-card">
+                  <span>Points</span>
+                  <strong>{dashboardStats.points}</strong>
+                </div>
+                <div className="dashboard-stat-card">
+                  <span>Lines</span>
+                  <strong>{dashboardStats.lines}</strong>
+                </div>
+                <div className="dashboard-stat-card">
+                  <span>Polygons</span>
+                  <strong>{dashboardStats.polygons}</strong>
+                </div>
+              </div>
+              <div className="dashboard-category-list">
+                <strong>Features by Category</strong>
+                {dashboardStats.categories.length ? dashboardStats.categories.map(([category, count]) => (
+                  <div className="dashboard-category-row" key={category}>
+                    <span title={category}>{category}</span>
+                    <strong>{count}</strong>
+                  </div>
+                )) : (
+                  <small className="muted">No category information is available in the enabled layers.</small>
+                )}
+              </div>
             </div>
 
             {/* Buffer Analysis */}
@@ -2321,6 +2441,15 @@ export default function App() {
 
         {/* Map */}
         <section className="map-panel">
+          <div className="map-export-toolbar">
+            <div>
+              <strong>Map Export</strong>
+              <span>Print the current map or save it as a PDF.</span>
+            </div>
+            <button type="button" className="map-print-button" onClick={() => window.print()}>
+              Print / Save as PDF
+            </button>
+          </div>
           <MapContainer
             center={[18.5204, 73.8567]}
             zoom={12}

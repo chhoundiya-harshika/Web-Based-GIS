@@ -55,6 +55,20 @@ function MapEvents({ onBoundsChange }) {
   return null;
 }
 
+// Expose the Leaflet map instance so saved views can capture and restore its view.
+function MapInstanceCapture({ mapRef }) {
+  const map = useMap();
+
+  useEffect(() => {
+    mapRef.current = map;
+    return () => {
+      if (mapRef.current === map) mapRef.current = null;
+    };
+  }, [map, mapRef]);
+
+  return null;
+}
+
 // Collect vertices when the user is drawing an area polygon.
 function AreaDrawHandler({ drawing, onAddPoint }) {
   const map = useMap();
@@ -179,6 +193,70 @@ export default function App() {
   const [data, setData] = useState(null);
   const [layers, setLayers] = useState([]);
   const [status, setStatus] = useState("Loading map data...");
+
+  // Saved map views are stored locally in this browser.
+  const mapRef = useRef(null);
+  const [bookmarkName, setBookmarkName] = useState("");
+  const [mapBookmarks, setMapBookmarks] = useState(() => {
+    try {
+      const saved = localStorage.getItem("webgis-map-bookmarks-v1");
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (error) {
+      console.warn("Could not load saved map views:", error);
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("webgis-map-bookmarks-v1", JSON.stringify(mapBookmarks));
+    } catch (error) {
+      console.error("Could not save map views:", error);
+      setStatus("Could not save bookmarks. Check your browser storage settings.");
+    }
+  }, [mapBookmarks]);
+
+  function saveMapBookmark() {
+    const map = mapRef.current;
+    if (!map) {
+      setStatus("The map is not ready yet. Please try again.");
+      return;
+    }
+
+    const name = bookmarkName.trim();
+    if (!name) {
+      setStatus("Enter a name for this saved map view.");
+      return;
+    }
+
+    const center = map.getCenter();
+    const bookmark = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name,
+      latitude: Number(center.lat.toFixed(6)),
+      longitude: Number(center.lng.toFixed(6)),
+      zoom: map.getZoom()
+    };
+
+    setMapBookmarks((current) => [bookmark, ...current]);
+    setBookmarkName("");
+    setStatus(`Saved map view: ${name}`);
+  }
+
+  function openMapBookmark(bookmark) {
+    if (!mapRef.current) return;
+    mapRef.current.flyTo(
+      [bookmark.latitude, bookmark.longitude],
+      bookmark.zoom,
+      { duration: 1.2 }
+    );
+    setStatus(`Opened saved map view: ${bookmark.name}`);
+  }
+
+  function deleteMapBookmark(bookmarkId) {
+    setMapBookmarks((current) => current.filter((bookmark) => bookmark.id !== bookmarkId));
+  }
 
   const [showSample, setShowSample] = useState(true);
   const [showUploaded, setShowUploaded] = useState(true);
@@ -1801,6 +1879,47 @@ export default function App() {
               )}
             </div>
 
+            {/* Map Bookmarks and Saved Views */}
+            <div className="bookmark-section">
+              <h3>Map Bookmarks &amp; Saved Views</h3>
+              <p className="bookmark-note">Save this map's current location and zoom level, then return to it anytime.</p>
+              <div className="bookmark-save-row">
+                <input
+                  type="text"
+                  value={bookmarkName}
+                  onChange={(event) => setBookmarkName(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === "Enter") saveMapBookmark(); }}
+                  placeholder="Enter bookmark name"
+                  aria-label="Bookmark name"
+                  maxLength={60}
+                />
+                <button type="button" onClick={saveMapBookmark} className="bookmark-save-button">Save View</button>
+              </div>
+              {mapBookmarks.length > 0 ? (
+                <div className="bookmark-list">
+                  {mapBookmarks.map((bookmark) => (
+                    <div className="bookmark-item" key={bookmark.id}>
+                      <button type="button" className="bookmark-open-button" onClick={() => openMapBookmark(bookmark)}>
+                        <strong>{bookmark.name}</strong>
+                        <span>Lat {bookmark.latitude.toFixed(4)}, Lon {bookmark.longitude.toFixed(4)} · Zoom {bookmark.zoom}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="bookmark-delete-button"
+                        onClick={() => deleteMapBookmark(bookmark.id)}
+                        aria-label={`Delete ${bookmark.name}`}
+                        title="Delete bookmark"
+                      >
+                        &times;
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <small className="bookmark-empty">No saved views yet. Move or zoom the map, enter a name, and select Save View.</small>
+              )}
+            </div>
+
             {/* GIS Dashboard and Statistics */}
             <div className="dashboard-section">
               <h3>GIS Dashboard &amp; Statistics</h3>
@@ -2456,6 +2575,7 @@ export default function App() {
             scrollWheelZoom={true}
             className="map"
           >
+            <MapInstanceCapture mapRef={mapRef} />
             <TileLayer
               attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
               url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"

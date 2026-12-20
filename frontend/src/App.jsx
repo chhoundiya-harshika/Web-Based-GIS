@@ -273,6 +273,7 @@ export default function App() {
 
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [uploadSourceCrs, setUploadSourceCrs] = useState("EPSG:4326");
 
   // Prevent older distance requests from replacing newer results.
   const distanceRequestId = useRef(0);
@@ -426,7 +427,8 @@ export default function App() {
         {
           method: "POST",
           headers: {
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "X-Source-CRS": uploadSourceCrs
           },
           body: JSON.stringify(geojson)
         }
@@ -441,7 +443,9 @@ export default function App() {
       setShowUploaded(true);
 
       alert(
-        `Successfully uploaded ${result.features_uploaded} features!`
+        `Successfully uploaded ${result.features_uploaded} features!\n` +
+        `Source CRS: ${result.source_crs || uploadSourceCrs}\n` +
+        `Database CRS: ${result.storage_crs || "EPSG:4326"}`
       );
 
       await refreshData();
@@ -1662,6 +1666,24 @@ export default function App() {
               Select a .geojson or .json file to add
               geographic features.
             </p>
+
+            <label className="upload-crs-label" htmlFor="upload-source-crs">
+              Coordinate Reference System (CRS)
+            </label>
+            <select
+              id="upload-source-crs"
+              className="upload-crs-select"
+              value={uploadSourceCrs}
+              onChange={(event) => setUploadSourceCrs(event.target.value)}
+              disabled={uploading || deleting}
+            >
+              <option value="EPSG:4326">EPSG:4326 – WGS 84 (longitude/latitude)</option>
+              <option value="EPSG:3857">EPSG:3857 – Web Mercator (metres)</option>
+            </select>
+            <small className="upload-crs-help">
+              Standard GeoJSON normally uses EPSG:4326. Choose EPSG:3857 only
+              when the file contains Web Mercator coordinates.
+            </small>
 
             <input
               type="file"

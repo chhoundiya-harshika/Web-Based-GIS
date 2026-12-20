@@ -190,6 +190,22 @@ def get_features(
 @app.post("/api/upload-geojson")
 async def upload_geojson(request: Request):
 
+    # The client declares the coordinate system used by the uploaded file.
+    # GeoJSON normally uses WGS 84 longitude/latitude (EPSG:4326).
+    source_crs = request.headers.get("x-source-crs", "EPSG:4326").upper().strip()
+    supported_crs = {
+        "EPSG:4326": 4326,
+        "EPSG:3857": 3857
+    }
+
+    if source_crs not in supported_crs:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported CRS. Please select EPSG:4326 or EPSG:3857."
+        )
+
+    source_srid = supported_crs[source_crs]
+
     # Read and check the uploaded JSON request.
     raw_body = await request.body()
 
@@ -279,8 +295,11 @@ async def upload_geojson(request: Request):
                         %s,
                         %s,
                         %s::jsonb,
-                        ST_SetSRID(
-                            ST_GeomFromGeoJSON(%s),
+                        ST_Transform(
+                            ST_SetSRID(
+                                ST_GeomFromGeoJSON(%s),
+                                %s
+                            ),
                             4326
                         )
                     )
@@ -289,7 +308,8 @@ async def upload_geojson(request: Request):
                         name,
                         category,
                         json.dumps(properties),
-                        json.dumps(geometry)
+                        json.dumps(geometry),
+                        source_srid
                     )
                 )
 
@@ -308,7 +328,9 @@ async def upload_geojson(request: Request):
     return {
         "status": "success",
         "message": "GeoJSON uploaded successfully.",
-        "features_uploaded": inserted_count
+        "features_uploaded": inserted_count,
+        "source_crs": source_crs,
+        "storage_crs": "EPSG:4326"
     }
 @app.delete("/api/layers/uploaded-features")
 def delete_uploaded_features():

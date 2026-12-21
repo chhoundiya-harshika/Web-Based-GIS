@@ -1,0 +1,10 @@
+﻿git : Pushing to 
+https://github.com/chhoundiya-harshika/Web-Based-GIS.git
+At line:1 char:1
++ git push origin main --verbose 2>&1 | Out-File -FilePath push-debug.t 
+...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Pushing to http...b-Based- 
+   GIS.git:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

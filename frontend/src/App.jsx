@@ -275,6 +275,14 @@ export default function App() {
   const [deleting, setDeleting] = useState(false);
   const [uploadSourceCrs, setUploadSourceCrs] = useState("EPSG:4326");
 
+  // Multi-criteria site suitability analysis.
+  const [suitabilityFields, setSuitabilityFields] = useState([]);
+  const [suitabilityPolygonCount, setSuitabilityPolygonCount] = useState(0);
+  const [suitabilityCriteria, setSuitabilityCriteria] = useState([]);
+  const [suitabilityResult, setSuitabilityResult] = useState(null);
+  const [loadingSuitabilityFields, setLoadingSuitabilityFields] = useState(false);
+  const [runningSuitability, setRunningSuitability] = useState(false);
+
   // Prevent older distance requests from replacing newer results.
   const distanceRequestId = useRef(0);
 
@@ -449,6 +457,7 @@ export default function App() {
       );
 
       await refreshData();
+      await loadSuitabilityFields();
     } catch (error) {
       alert("Upload error: " + error.message);
       setStatus(error.message);
@@ -499,6 +508,8 @@ export default function App() {
       );
 
       await refreshData();
+      setSuitabilityResult(null);
+      await loadSuitabilityFields();
     } catch (error) {
       alert(error.message);
       setStatus(error.message);
@@ -1350,7 +1361,161 @@ export default function App() {
   // Load initial map data.
   useEffect(() => {
     refreshData();
+    loadSuitabilityFields();
   }, []);
+
+ 
+async function loadSuitabilityFields() {
+  try {
+    setLoadingSuitabilityFields(true);
+
+    const response = await fetch(
+      `${API}/api/analysis/suitability/fields?t=${Date.now()}`,
+      {
+        method: "GET",
+        cache: "no-store",
+        headers: {
+          "Cache-Control": "no-cache",
+          "Pragma": "no-cache"
+        }
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        result.detail || "Could not load suitability fields."
+      );
+    }
+
+    const fields = Array.isArray(result.numeric_fields)
+      ? result.numeric_fields
+      : [];
+
+    console.log("Fresh suitability fields:", fields);
+    console.log("Polygon feature count:", result.polygon_feature_count);
+
+    setSuitabilityFields(fields);
+    setSuitabilityPolygonCount(result.polygon_feature_count || 0);
+
+    setSuitabilityCriteria((current) => {
+      const validCriteria = current.filter((item) =>
+        fields.some((field) => field.name === item.field)
+      );
+
+      if (validCriteria.length > 0) {
+        return validCriteria;
+      }
+
+      const initialFields = fields.slice(0, Math.min(4, fields.length));
+
+      const defaultWeights =
+        initialFields.length === 4 ? [30, 25, 25, 20] :
+        initialFields.length === 3 ? [34, 33, 33] :
+        initialFields.length === 2 ? [50, 50] : [];
+
+      return initialFields.map((field, index) => ({
+        field: field.name,
+        direction: /distance|cost|time|risk/i.test(field.name)
+          ? "lower"
+          : "higher",
+        weight: defaultWeights[index] ?? 0
+      }));
+    });
+
+  } catch (error) {
+    console.error("Suitability fields error:", error);
+  } finally {
+    setLoadingSuitabilityFields(false);
+  }
+}
+
+  function updateSuitabilityCriterion(index, key, value) {
+    setSuitabilityCriteria((current) => current.map((item, itemIndex) =>
+      itemIndex === index ? { ...item, [key]: key === "weight" ? Number(value) : value } : item
+    ));
+  }
+
+  function addSuitabilityCriterion() {
+    const used = new Set(suitabilityCriteria.map((item) => item.field));
+    const nextField = suitabilityFields.find((field) => !used.has(field.name));
+    if (!nextField || suitabilityCriteria.length >= 10) return;
+    setSuitabilityCriteria((current) => [...current, {
+      field: nextField.name,
+      direction: /distance|cost|time|risk/i.test(nextField.name) ? "lower" : "higher",
+      weight: 10
+    }]);
+  }
+
+  function removeSuitabilityCriterion(index) {
+    setSuitabilityCriteria((current) => current.filter((_, itemIndex) => itemIndex !== index));
+  }
+
+  const suitabilityWeightTotal = suitabilityCriteria.reduce((sum, item) => sum + (Number(item.weight) || 0), 0);
+
+  async function runSuitabilityAnalysis() {
+    if (suitabilityCriteria.length < 2) {
+      setStatus("Select at least two suitability criteria.");
+      return;
+    }
+    if (Math.abs(suitabilityWeightTotal - 100) > 0.01) {
+      setStatus(`Suitability weights must total 100%. Current total: ${suitabilityWeightTotal}%.`);
+      return;
+    }
+    try {
+      setRunningSuitability(true);
+      setStatus("Calculating site suitability scores...");
+      const response = await fetch(`${API}/api/analysis/suitability`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ criteria: suitabilityCriteria })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "Suitability analysis failed.");
+      setSuitabilityResult(result);
+      setStatus(`Suitability analysis completed for ${result.summary?.scored_features ?? 0} areas.`);
+    } catch (error) {
+      setStatus(error.message);
+      alert(`Suitability analysis error: ${error.message}`);
+    } finally {
+      setRunningSuitability(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!suitabilityResult?.features?.length || !mapRef.current) return;
+    const layer = L.geoJSON(suitabilityResult);
+    const bounds = layer.getBounds();
+    if (bounds.isValid()) {
+      mapRef.current.fitBounds(bounds, { padding: [45, 45], maxZoom: 14, animate: true });
+    }
+  }, [suitabilityResult]);
+
+  function exportSuitabilityGeoJSON() {
+    if (!suitabilityResult?.features?.length) return;
+    const blob = new Blob([JSON.stringify(suitabilityResult, null, 2)], { type: "application/geo+json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "web-gis-site-suitability.geojson";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function exportSuitabilityCSV() {
+    const rankings = suitabilityResult?.rankings ?? [];
+    if (!rankings.length) return;
+    const rows = [["Rank", "Area", "Suitability Score", "Classification"], ...rankings.map((item) => [item.rank, item.name, item.score, item.suitability_class])];
+    const csv = rows.map((row) => row.map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "web-gis-site-suitability-ranking.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   // Keep the GeoJSON object stable while unrelated controls (such as area
   // drawing) update. Rebuilding it on every click makes Leaflet reprocess the
@@ -1695,6 +1860,82 @@ export default function App() {
             {uploading && (
               <p>Uploading your dataset...</p>
             )}
+          </div>
+
+          {/* Multi-Criteria Site Suitability Analysis */}
+          <div className="suitability-section">
+            <div className="suitability-heading-row">
+              <h3>Site Suitability Analysis</h3>
+              <span className="suitability-tag">MCDA</span>
+            </div>
+            <p className="muted">
+              Rank uploaded polygon areas using weighted numeric attributes. Higher/lower preference is applied independently for each criterion.
+            </p>
+            <div className="suitability-data-status">
+              {loadingSuitabilityFields ? "Checking uploaded polygon attributes..." : `${suitabilityPolygonCount} uploaded polygon features · ${suitabilityFields.length} numeric attributes`}
+            </div>
+            {suitabilityCriteria.map((criterion, index) => (
+              <div className="suitability-criterion" key={`${criterion.field}-${index}`}>
+                <label>Criterion {index + 1}</label>
+                <select value={criterion.field} onChange={(event) => updateSuitabilityCriterion(index, "field", event.target.value)}>
+                  {suitabilityFields.map((field) => (
+                    <option key={field.name} value={field.name} disabled={suitabilityCriteria.some((other, otherIndex) => otherIndex !== index && other.field === field.name)}>{field.name}</option>
+                  ))}
+                </select>
+                <div className="suitability-criterion-controls">
+                  <select aria-label={`Preference direction for ${criterion.field}`} value={criterion.direction} onChange={(event) => updateSuitabilityCriterion(index, "direction", event.target.value)}>
+                    <option value="higher">Higher is better</option>
+                    <option value="lower">Lower is better</option>
+                  </select>
+                  <label className="suitability-weight-input">
+                    <span>Weight %</span>
+                    <input type="number" min="1" max="100" value={criterion.weight} onChange={(event) => updateSuitabilityCriterion(index, "weight", event.target.value)} />
+                  </label>
+                  <button type="button" className="suitability-remove-button" onClick={() => removeSuitabilityCriterion(index)} aria-label={`Remove ${criterion.field}`} title="Remove criterion">×</button>
+                </div>
+              </div>
+            ))}
+            <div className={`suitability-weight-total ${Math.abs(suitabilityWeightTotal - 100) <= 0.01 ? "is-valid" : "is-invalid"}`}>
+              Total weight: <strong>{suitabilityWeightTotal}%</strong> <span>{Math.abs(suitabilityWeightTotal - 100) <= 0.01 ? "✓" : "(must equal 100%)"}</span>
+            </div>
+            <div className="suitability-actions">
+              <button type="button" className="suitability-secondary-button" onClick={addSuitabilityCriterion} disabled={suitabilityCriteria.length >= Math.min(10, suitabilityFields.length) || suitabilityFields.length <= suitabilityCriteria.length}>+ Add criterion</button>
+              <button type="button" className="suitability-run-button" onClick={runSuitabilityAnalysis} disabled={runningSuitability || suitabilityFields.length < 2 || suitabilityCriteria.length < 2 || Math.abs(suitabilityWeightTotal - 100) > 0.01}>
+                {runningSuitability ? "Analysing..." : "Run Suitability Analysis"}
+              </button>
+            </div>
+            {suitabilityFields.length < 2 && (
+              <small className="muted">Upload polygon GeoJSON containing at least two numeric attributes to begin.</small>
+            )}
+            {suitabilityResult && (
+              <div className="suitability-results">
+                <strong>Analysis results</strong>
+                <div className="suitability-summary-grid">
+                  <div><b>{suitabilityResult.summary?.scored_features ?? 0}</b><span>Scored</span></div>
+                  <div><b>{suitabilityResult.summary?.incomplete_features ?? 0}</b><span>Incomplete</span></div>
+                </div>
+                <div className="suitability-legend">
+                  <span><i className="suitability-high"/>Highly suitable</span>
+                  <span><i className="suitability-medium"/>Moderate</span>
+                  <span><i className="suitability-low"/>Less suitable</span>
+                </div>
+                <div className="suitability-ranking-list">
+                  {(suitabilityResult.rankings ?? []).map((item) => (
+                    <div className="suitability-ranking-item" key={item.id}>
+                      <span className="suitability-rank-number">#{item.rank}</span>
+                      <span className="suitability-rank-name">{item.name}<small>{item.suitability_class}</small></span>
+                      <strong>{item.score.toFixed(2)}</strong>
+                    </div>
+                  ))}
+                </div>
+                <div className="suitability-actions">
+                  <button type="button" className="suitability-secondary-button" onClick={exportSuitabilityGeoJSON}>Export GeoJSON</button>
+                  <button type="button" className="suitability-secondary-button" onClick={exportSuitabilityCSV}>Export CSV</button>
+                </div>
+                <small className="muted">Method: {suitabilityResult.summary?.method}. Scores are relative to the uploaded areas and selected criteria.</small>
+              </div>
+            )}
+            <button type="button" className="suitability-refresh-button" onClick={loadSuitabilityFields} disabled={loadingSuitabilityFields}>Refresh available attributes</button>
           </div>
 
           {/* Layer Management */}
@@ -2730,6 +2971,34 @@ export default function App() {
                         : "#528bff",
                     fillOpacity: choroplethActive ? 0.72 : 0.3
                   };
+                }}
+              />
+            )}
+
+            {/* Site suitability result overlay is drawn above the source polygons. */}
+            {suitabilityResult?.features?.length > 0 && (
+              <GeoJSON
+                key={`suitability-${suitabilityResult.features.length}-${suitabilityResult.summary?.criteria?.map((item) => item.field).join("-")}`}
+                data={suitabilityResult}
+                style={(feature) => {
+                  const classification = feature.properties?.suitability_class;
+                  const fillColor = classification === "Highly suitable" ? "#16a34a" : classification === "Moderately suitable" ? "#eab308" : classification === "Less suitable" ? "#dc2626" : "#94a3b8";
+                  return { color: "#243447", weight: 2, fillColor, fillOpacity: 0.68 };
+                }}
+                onEachFeature={(feature, layer) => {
+                  const properties = feature.properties || {};
+                  const score = properties.suitability_score;
+                  const content = document.createElement("div");
+                  const title = document.createElement("strong");
+                  title.textContent = properties.name || "Area";
+                  const scoreLine = document.createElement("p");
+                  scoreLine.textContent = `Suitability: ${score === null || score === undefined ? "Insufficient data" : `${Number(score).toFixed(2)} / 100`}`;
+                  const classLine = document.createElement("p");
+                  classLine.textContent = `Class: ${properties.suitability_class || "N/A"}`;
+                  const rankLine = document.createElement("p");
+                  rankLine.textContent = `Rank: ${properties.suitability_rank ?? "Not ranked"}`;
+                  content.append(title, scoreLine, classLine, rankLine);
+                  layer.bindPopup(content);
                 }}
               />
             )}

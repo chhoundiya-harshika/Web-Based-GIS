@@ -1161,3 +1161,47 @@ footer {
   font-size: 11px;
   line-height: 1.5;
 }
+
+
+/* =====================================
+   SITE SUITABILITY ANALYSIS (MCDA)
+===================================== */
+.suitability-section {
+  margin: 14px 0; padding: 14px; border: 1px solid #c7d7ee; border-radius: 11px;
+  background: #f8fbff;
+}
+.suitability-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.suitability-heading-row h3 { margin: 0; }
+.suitability-tag { padding: 3px 7px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+.suitability-data-status { margin: 9px 0; padding: 7px 8px; border-radius: 6px; background: #eef2f7; color: #475467; font-size: 11px; }
+.suitability-criterion { margin: 9px 0; padding: 9px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
+.suitability-criterion > label { display: block; margin-bottom: 5px; color: #344054; font-size: 11px; font-weight: 700; }
+.suitability-criterion select { width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #1f2937; font: inherit; font-size: 11px; }
+.suitability-criterion-controls { display: grid; grid-template-columns: minmax(0, 1fr) 76px 28px; align-items: end; gap: 6px; margin-top: 7px; }
+.suitability-weight-input { display: flex; flex-direction: column; gap: 3px; color: #667085; font-size: 10px; }
+.suitability-weight-input input { width: 100%; min-width: 0; padding: 6px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; font-size: 11px; }
+.suitability-remove-button { width: 28px; height: 29px; border: 1px solid #fecaca; border-radius: 6px; background: #fff; color: #b91c1c; font-size: 19px; cursor: pointer; }
+.suitability-weight-total { display: flex; gap: 5px; align-items: center; margin: 10px 0; font-size: 11px; }
+.suitability-weight-total.is-valid { color: #15803d; }
+.suitability-weight-total.is-invalid { color: #b45309; }
+.suitability-actions { display: flex; gap: 7px; margin-top: 9px; }
+.suitability-actions button { flex: 1; min-width: 0; padding: 8px 7px; border-radius: 7px; font: inherit; font-size: 10px; font-weight: 700; cursor: pointer; }
+.suitability-secondary-button { border: 1px solid #bfdbfe; background: #eff6ff; color: #1d4ed8; }
+.suitability-run-button { border: 1px solid #166534; background: #15803d; color: #fff; }
+.suitability-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.suitability-refresh-button { width: 100%; margin-top: 8px; padding: 6px; border: 0; background: transparent; color: #475467; font: inherit; font-size: 10px; text-decoration: underline; cursor: pointer; }
+.suitability-results { margin-top: 12px; padding-top: 11px; border-top: 1px solid #dbe5f1; }
+.suitability-summary-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 8px 0; }
+.suitability-summary-grid div { display: flex; flex-direction: column; gap: 2px; padding: 8px; border-radius: 7px; background: #eef2f7; }
+.suitability-summary-grid b { color: #101828; font-size: 18px; }
+.suitability-summary-grid span { color: #667085; font-size: 10px; }
+.suitability-legend { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; color: #475467; font-size: 9px; }
+.suitability-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.suitability-legend i { width: 9px; height: 9px; border-radius: 2px; }
+.suitability-high { background: #16a34a; } .suitability-medium { background: #eab308; } .suitability-low { background: #dc2626; }
+.suitability-ranking-list { display: flex; flex-direction: column; gap: 5px; margin: 8px 0; }
+.suitability-ranking-item { display: flex; align-items: center; gap: 7px; padding: 7px; border: 1px solid #e2e8f0; border-radius: 7px; background: #fff; }
+.suitability-rank-number { color: #1d4ed8; font-size: 11px; font-weight: 800; }
+.suitability-rank-name { display: flex; flex: 1; min-width: 0; flex-direction: column; color: #344054; font-size: 11px; overflow-wrap: anywhere; }
+.suitability-rank-name small { margin-top: 2px; color: #667085; font-size: 9px; }
+.suitability-ranking-item > strong { color: #101828; font-size: 12px; font-variant-numeric: tabular-nums; }

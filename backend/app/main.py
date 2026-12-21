@@ -2,6 +2,7 @@
 import os
 import json
 import time
+import math
 
 from urllib.parse import urlencode
 from urllib.request import Request as URLRequest, urlopen
@@ -1091,3 +1092,489 @@ async def network_route(request: Request):
         "recommended_route_number": min(route_results, key=lambda item: item["distance_m"])["route_number"]
     }
 
+
+
+# ---------------------------------------------------------------------------
+# Spatial proximity support for Site Suitability Analysis
+# ---------------------------------------------------------------------------
+
+@app.get("/api/analysis/suitability/spatial-layers")
+def suitability_spatial_layers():
+    """
+    List uploaded geometry categories that can be used as proximity targets.
+    Point and line layers are typical targets for facilities and roads.
+    Polygon targets are also supported.
+    """
+    try:
+        with get_connection() as conn:
+            rows = conn.execute("""
+                SELECT
+                    COALESCE(NULLIF(BTRIM(category), ''), 'Uploaded') AS category,
+                    ST_GeometryType(geom) AS geometry_type,
+                    COUNT(*) AS feature_count
+                FROM uploaded_features
+                WHERE NOT ST_IsEmpty(geom)
+                GROUP BY COALESCE(NULLIF(BTRIM(category), ''), 'Uploaded'),
+                         ST_GeometryType(geom)
+                ORDER BY category, geometry_type
+            """).fetchall()
+
+        return {
+            "layers": [
+                {
+                    "category": row["category"],
+                    "geometry_type": row["geometry_type"].replace("ST_", ""),
+                    "feature_count": row["feature_count"]
+                }
+                for row in rows
+            ],
+            "message": (
+                "Choose an uploaded category and geometry type as a proximity target."
+                if rows else
+                "Upload point, line or polygon GeoJSON data to use spatial proximity analysis."
+            )
+        }
+    except Exception as exc:
+        print("Suitability spatial layer discovery error:", str(exc))
+        raise HTTPException(
+            status_code=500,
+            detail="Could not inspect uploaded spatial layers."
+        ) from exc
+
+
+@app.post("/api/analysis/suitability/proximity")
+async def suitability_proximity_analysis(request: Request):
+    """
+    Calculate the nearest geodesic distance from every uploaded candidate
+    polygon to features in a selected uploaded category/geometry type.
+
+    Distances are calculated by PostGIS on EPSG:4326 geometries cast to
+    geography, so the returned measurements are metres and kilometres.
+    """
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Request body must be valid JSON.") from exc
+
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+
+    target_category = payload.get("target_category")
+    target_geometry_type = payload.get("target_geometry_type")
+
+    if not isinstance(target_category, str) or not target_category.strip():
+        raise HTTPException(status_code=400, detail="Select a target layer category.")
+
+    target_category = target_category.strip()
+    allowed_types = {"Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon"}
+    if target_geometry_type not in allowed_types:
+        raise HTTPException(
+            status_code=400,
+            detail="Select a supported target geometry type."
+        )
+
+    try:
+        with get_connection() as conn:
+            target_count = conn.execute("""
+                SELECT COUNT(*) AS total
+                FROM uploaded_features
+                WHERE COALESCE(NULLIF(BTRIM(category), ''), 'Uploaded') = %s
+                  AND ST_GeometryType(geom) = %s
+                  AND NOT ST_IsEmpty(geom)
+            """, (target_category, f"ST_{target_geometry_type}")).fetchone()["total"]
+
+            if not target_count:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No features were found in the selected target layer."
+                )
+
+            # When candidates and targets share a category/type, do not report
+            # a polygon's distance to itself as zero.
+            rows = conn.execute("""
+                SELECT
+                    candidate.id,
+                    candidate.name,
+                    candidate.category,
+                    candidate.properties,
+                    ST_AsGeoJSON(candidate.geom)::json AS geometry,
+                    nearest.target_id,
+                    nearest.target_name,
+                    nearest.distance_m
+                FROM uploaded_features AS candidate
+                LEFT JOIN LATERAL (
+                    SELECT
+                        target.id AS target_id,
+                        target.name AS target_name,
+                        ST_Distance(
+                            candidate.geom::geography,
+                            target.geom::geography
+                        ) AS distance_m
+                    FROM uploaded_features AS target
+                    WHERE COALESCE(NULLIF(BTRIM(target.category), ''), 'Uploaded') = %s
+                      AND ST_GeometryType(target.geom) = %s
+                      AND NOT ST_IsEmpty(target.geom)
+                      AND NOT (
+                          COALESCE(NULLIF(BTRIM(candidate.category), ''), 'Uploaded') = %s
+                          AND candidate.id = target.id
+                      )
+                    ORDER BY candidate.geom::geography <-> target.geom::geography
+                    LIMIT 1
+                ) AS nearest ON TRUE
+                WHERE ST_GeometryType(candidate.geom) IN ('ST_Polygon', 'ST_MultiPolygon')
+                  AND NOT ST_IsEmpty(candidate.geom)
+                ORDER BY candidate.id
+            """, (
+                target_category,
+                f"ST_{target_geometry_type}",
+                target_category
+            )).fetchall()
+
+        if not rows:
+            raise HTTPException(
+                status_code=400,
+                detail="No uploaded candidate polygons were found. Upload polygon areas first."
+            )
+
+        features = []
+        measured_count = 0
+        for row in rows:
+            properties = row.get("properties") or {}
+            properties = dict(properties) if isinstance(properties, dict) else {}
+            distance_m = row.get("distance_m")
+            if distance_m is not None:
+                distance_m = round(float(distance_m), 2)
+                distance_km = round(distance_m / 1000.0, 3)
+                measured_count += 1
+            else:
+                distance_km = None
+
+            properties.update({
+                "name": row.get("name") or properties.get("name") or f"Feature {row['id']}",
+                "proximity_target_category": target_category,
+                "proximity_target_geometry": target_geometry_type,
+                "nearest_target_id": row.get("target_id"),
+                "nearest_target_name": row.get("target_name"),
+                "nearest_distance_m": distance_m,
+                "nearest_distance_km": distance_km
+            })
+            features.append({
+                "type": "Feature",
+                "id": row["id"],
+                "geometry": row["geometry"],
+                "properties": properties
+            })
+
+        return {
+            "type": "FeatureCollection",
+            "features": features,
+            "summary": {
+                "candidate_polygon_count": len(rows),
+                "measured_candidate_count": measured_count,
+                "unmeasured_candidate_count": len(rows) - measured_count,
+                "target_category": target_category,
+                "target_geometry_type": target_geometry_type,
+                "target_feature_count": target_count,
+                "measurement": "Geodesic distance using PostGIS geography in EPSG:4326",
+                "distance_units": ["metres", "kilometres"]
+            }
+        }
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print("Suitability proximity analysis error:", str(exc))
+        raise HTTPException(
+            status_code=500,
+            detail="Could not calculate spatial proximity distances."
+        ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Multi-Criteria Site Suitability Analysis (attribute-based weighted overlay)
+# ---------------------------------------------------------------------------
+
+def _is_json_number(value):
+    """Return True only for finite JSON numbers (not booleans or numeric strings)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+@app.get("/api/analysis/suitability/fields")
+def suitability_fields():
+    """
+    Discover numeric attributes available on uploaded polygon features.
+    Site suitability is calculated from polygon attributes supplied by the user.
+    """
+    try:
+        with get_connection() as conn:
+            rows = conn.execute("""
+                SELECT properties
+                FROM uploaded_features
+                WHERE ST_GeometryType(geom) IN ('ST_Polygon', 'ST_MultiPolygon')
+                  AND NOT ST_IsEmpty(geom)
+            """).fetchall()
+
+        field_counts = {}
+        for row in rows:
+            properties = row.get("properties") or {}
+            if not isinstance(properties, dict):
+                continue
+            for field, value in properties.items():
+                if _is_json_number(value):
+                    field_counts[field] = field_counts.get(field, 0) + 1
+
+        numeric_fields = [
+            {"name": field, "numeric_feature_count": count}
+            for field, count in sorted(field_counts.items(), key=lambda item: item[0].lower())
+        ]
+
+        return {
+            "polygon_feature_count": len(rows),
+            "numeric_fields": numeric_fields,
+            "message": (
+                "Select numeric attributes from uploaded polygon features."
+                if rows else
+                "Upload a GeoJSON layer containing Polygon or MultiPolygon features first."
+            )
+        }
+
+    except Exception as exc:
+        print("Suitability field discovery error:", str(exc))
+        raise HTTPException(
+            status_code=500,
+            detail="Could not inspect uploaded polygon attributes."
+        ) from exc
+
+
+@app.post("/api/analysis/suitability")
+async def site_suitability_analysis(request: Request):
+    """
+    Run a weighted-overlay suitability analysis over uploaded polygon features.
+
+    Each criterion references a numeric property and a preference direction:
+    'higher' means larger values are more suitable; 'lower' means smaller
+    values are more suitable. Every criterion weight must be positive and
+    weights must total 100.
+    """
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Request body must be valid JSON.") from exc
+
+    criteria = payload.get("criteria") if isinstance(payload, dict) else None
+    if not isinstance(criteria, list) or not 2 <= len(criteria) <= 10:
+        raise HTTPException(
+            status_code=400,
+            detail="Select between 2 and 10 suitability criteria."
+        )
+
+    normalized_criteria = []
+    seen_fields = set()
+    total_weight = 0.0
+
+    for item in criteria:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail="Each criterion must be an object.")
+
+        field = item.get("field")
+        direction = item.get("direction")
+        weight = item.get("weight")
+
+        if not isinstance(field, str) or not field.strip():
+            raise HTTPException(status_code=400, detail="Every criterion needs a field name.")
+        field = field.strip()
+
+        if field in seen_fields:
+            raise HTTPException(status_code=400, detail=f"Criterion '{field}' was selected more than once.")
+        seen_fields.add(field)
+
+        if direction not in ("higher", "lower"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Criterion '{field}' must use direction 'higher' or 'lower'."
+            )
+
+        if not _is_json_number(weight) or float(weight) <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Criterion '{field}' must have a positive numeric weight."
+            )
+
+        weight = float(weight)
+        total_weight += weight
+        normalized_criteria.append({
+            "field": field,
+            "direction": direction,
+            "weight": weight
+        })
+
+    if abs(total_weight - 100.0) > 0.01:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Criterion weights must total 100. Current total: {total_weight:g}."
+        )
+
+    try:
+        with get_connection() as conn:
+            rows = conn.execute("""
+                SELECT id, name, category, properties,
+                       ST_AsGeoJSON(geom)::json AS geometry
+                FROM uploaded_features
+                WHERE ST_GeometryType(geom) IN ('ST_Polygon', 'ST_MultiPolygon')
+                  AND NOT ST_IsEmpty(geom)
+                ORDER BY id
+            """).fetchall()
+
+        if not rows:
+            raise HTTPException(
+                status_code=400,
+                detail="No uploaded polygon features found. Upload Polygon or MultiPolygon GeoJSON with numeric attributes."
+            )
+
+        # A feature is scored only when every selected criterion has a finite
+        # numeric value. Incomplete features remain in the output, unranked.
+        complete_rows = []
+        incomplete_count = 0
+
+        for row in rows:
+            properties = row.get("properties") or {}
+            values = {
+                criterion["field"]: properties.get(criterion["field"])
+                for criterion in normalized_criteria
+            } if isinstance(properties, dict) else {}
+
+            if all(_is_json_number(values[c["field"]]) for c in normalized_criteria):
+                complete_rows.append((row, values))
+            else:
+                incomplete_count += 1
+
+        if not complete_rows:
+            raise HTTPException(
+                status_code=400,
+                detail="No polygon features contain numeric values for every selected criterion."
+            )
+
+        ranges = {}
+        for criterion in normalized_criteria:
+            field = criterion["field"]
+            values = [float(row_values[field]) for _, row_values in complete_rows]
+            ranges[field] = {"min": min(values), "max": max(values)}
+
+        scored = []
+        for row, values in complete_rows:
+            criterion_scores = {}
+            weighted_total = 0.0
+
+            for criterion in normalized_criteria:
+                field = criterion["field"]
+                value = float(values[field])
+                minimum = ranges[field]["min"]
+                maximum = ranges[field]["max"]
+
+                if maximum == minimum:
+                    normalized_score = 50.0
+                elif criterion["direction"] == "higher":
+                    normalized_score = ((value - minimum) / (maximum - minimum)) * 100.0
+                else:
+                    normalized_score = ((maximum - value) / (maximum - minimum)) * 100.0
+
+                normalized_score = max(0.0, min(100.0, normalized_score))
+                criterion_scores[field] = round(normalized_score, 2)
+                weighted_total += normalized_score * criterion["weight"] / 100.0
+
+            score = round(weighted_total, 2)
+            if score >= 75:
+                suitability_class = "Highly suitable"
+            elif score >= 40:
+                suitability_class = "Moderately suitable"
+            else:
+                suitability_class = "Less suitable"
+
+            scored.append({
+                "row": row,
+                "score": score,
+                "suitability_class": suitability_class,
+                "criterion_scores": criterion_scores
+            })
+
+        scored.sort(key=lambda item: (-item["score"], item["row"]["id"]))
+        ranks = {item["row"]["id"]: index + 1 for index, item in enumerate(scored)}
+
+        output_features = []
+        for row in rows:
+            properties = row.get("properties") or {}
+            base_properties = dict(properties) if isinstance(properties, dict) else {}
+            base_properties.update({
+                "name": row.get("name") or base_properties.get("name") or f"Feature {row['id']}",
+                "category": row.get("category") or base_properties.get("category") or "Uploaded",
+                "source": "uploaded",
+                "suitability_score": None,
+                "suitability_class": "Insufficient data",
+                "suitability_rank": None,
+                "criterion_scores": {}
+            })
+
+            scored_item = next((item for item in scored if item["row"]["id"] == row["id"]), None)
+            if scored_item:
+                base_properties.update({
+                    "suitability_score": scored_item["score"],
+                    "suitability_class": scored_item["suitability_class"],
+                    "suitability_rank": ranks[row["id"]],
+                    "criterion_scores": scored_item["criterion_scores"]
+                })
+
+            output_features.append({
+                "type": "Feature",
+                "id": row["id"],
+                "geometry": row["geometry"],
+                "properties": base_properties
+            })
+
+        rankings = [
+            {
+                "rank": ranks[item["row"]["id"]],
+                "id": item["row"]["id"],
+                "name": item["row"].get("name") or f"Feature {item['row']['id']}",
+                "score": item["score"],
+                "suitability_class": item["suitability_class"]
+            }
+            for item in scored
+        ]
+
+        return {
+            "type": "FeatureCollection",
+            "features": output_features,
+            "summary": {
+                "total_polygon_features": len(rows),
+                "scored_features": len(scored),
+                "incomplete_features": incomplete_count,
+                "criteria": [
+                    {
+                        **criterion,
+                        "minimum": ranges[criterion["field"]]["min"],
+                        "maximum": ranges[criterion["field"]]["max"]
+                    }
+                    for criterion in normalized_criteria
+                ],
+                "method": "Min-max normalization with weighted linear combination",
+                "classification": {
+                    "high": "75-100",
+                    "moderate": "40-74.99",
+                    "low": "0-39.99"
+                }
+            },
+            "rankings": rankings
+        }
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print("Site suitability analysis error:", str(exc))
+        raise HTTPException(
+            status_code=500,
+            detail="Could not complete site suitability analysis."
+        ) from exc
